@@ -1,0 +1,236 @@
+# llm-wiki-personal: a knowledge graph from your files (v1)
+
+Point it at a folder of your files. It builds a knowledge graph of them on your machine, and you
+ask questions in plain language. Answers come from the graph and the files together, every
+answer shows the quotes it is based on, and it says "not in your files" when that is the truth.
+Everything the AI adds to the graph is highlighted so you can check it.
+
+- Files stay in your folder; nothing is uploaded to a website. File text is sent to the LLM
+  provider you configure (OpenAI or any OpenAI-compatible endpoint) when you Sync or ask.
+- Runs locally: a Python backend and a web UI in your browser.
+
+Design: [`docs/spec-v1.md`](docs/spec-v1.md) · What v1 built and why it differs:
+[`docs/v1-summary.md`](docs/v1-summary.md) · API contract: [`docs/IMPLEMENTATION.md`](docs/IMPLEMENTATION.md)
+
+---
+
+## Features in v1
+
+**Building the graph (Sync)**
+- Manual **Sync** with a free preview: new, changed and deleted files, and the estimated number of
+  LLM calls, before anything runs. Only the difference is processed.
+- Every file becomes a node in its folder hierarchy, with a summary and its text split into
+  chunks along headings, slides, sheet blocks or functions.
+- Named things (people, companies, projects, places, technologies) are found in each file and
+  matched against what the graph already has, so the same company is one node across files.
+- **Similarity links** connect passages in different files that are about the same thing.
+- **Spreadsheet rows** are loaded as items with their column values.
+- Changed files are re-checked fact by fact; deleted files are hidden, not erased.
+- A **change report** after each Sync: new information about existing things, conflicts,
+  extra evidence, facts no longer supported.
+- Supported files: Markdown, text, code, PDF (text-based), Word, Excel, CSV, PowerPoint, HTML,
+  JSON, YAML.
+
+**Asking questions**
+- The graph and the text are searched **in parallel**; the kind of question decides which leads
+  (facts, lists, comparisons, "not" questions and connections: graph; why, how and summaries: text).
+- Links between things are followed only when the question needs them, as far as needed.
+- Answers can **calculate** from stated values and show the working
+  (`EUR 48,000 + EUR 6,000 = EUR 54,000`).
+- An independent **review** checks every answer against the full text it cites before it is shown.
+- Three outcomes: **Answered**, **Partly stated** (says what is missing) or
+  **Not in your files** (with the reason). Questions built on a false premise get "not in your files".
+- **Conflicts** between files are shown with both values and their sources, never silently resolved.
+- The answer comes first; new facts from the passages it used are **learned in the background**
+  and highlighted in the graph. Explanations and computed values are never stored as facts.
+- Works across languages and wording (a German question, a typo, "finance chief" for CFO).
+
+**Reviewing what the AI added**
+- Graph view with layers (structure, mentions, similarity, enrichments, classes); new nodes and
+  edges are highlighted; facts an answer used are highlighted too.
+- Inspector: node details, every fact with its quote and source file, conflicts.
+- **Auto-accept** on (default): new facts are used right away and highlighted. Off: they wait in a
+  review queue and are not used by other answers until you accept them.
+- Accept or reject any enrichment; **Purge hidden** removes hidden items, with a backup first.
+- Raw SPARQL console (read-only) for inspecting the graph.
+
+**Quality tools**
+- 37-question test set with expected answers, a runner, and live progress (see [Testing](#testing)).
+
+---
+
+## Requirements
+
+- macOS or Linux
+- Python 3.12 and [uv](https://docs.astral.sh/uv/) (creates the project-local Python environment)
+- Node.js 18 or newer (for the web UI)
+- An OpenAI API key, or another OpenAI-compatible endpoint; or offline mode for a demo without a key
+
+Nothing is installed globally: Python packages go to `backend/.venv`, Node packages to
+`frontend/node_modules`.
+
+## Setup
+
+```bash
+git clone https://github.com/SameerR007/llm-wiki-personal.git
+```
+
+```bash
+cd llm-wiki-personal
+```
+
+**Backend**
+
+```bash
+uv venv --python 3.12 backend/.venv
+```
+
+```bash
+uv pip install --python backend/.venv/bin/python -r backend/requirements.txt
+```
+
+```bash
+cp backend/.env.example backend/.env
+```
+
+Then open `backend/.env` and fill in at least:
+
+| Setting | What to put |
+| --- | --- |
+| `LLM_API_KEY` | Your API key (never commit this file; it is git-ignored) |
+| `LLM_MODEL` | The exact model id your key can use |
+| `LLM_BASE_URL` | `https://api.openai.com/v1`, or your OpenAI-compatible endpoint |
+| `KB_DIR` | The folder to index. Default `../knowledge_base` (7 sample files); use an absolute path for your own folder |
+
+Leave `EMBEDDING_API_KEY` empty to reuse `LLM_API_KEY`. See [Configuration](#configuration) for
+the rest.
+
+**Frontend**
+
+```bash
+npm --prefix frontend install
+```
+
+## Run
+
+Two terminals:
+
+```bash
+cd backend && .venv/bin/uvicorn app.main:app --port 8000
+```
+
+```bash
+npm --prefix frontend run dev
+```
+
+Open <http://localhost:5173>. The top bar shows the model; if it says offline or shows a
+problem, check `backend/.env`.
+
+**First use**
+1. Press **Sync**, look at the preview (files and estimated LLM calls), then **Run sync**.
+2. Ask a question in the chat, for example "Which contracts did Maria Lopez sign?" with the
+   sample files.
+3. Watch the steps, the answer with its sources, and the highlighted additions in the graph.
+   Click an edge to see the quote it came from.
+
+**Demo without an API key:** set `LLM_PROVIDER=offline` and `EMBEDDING_PROVIDER=offline` in
+`backend/.env`. Sync and the graph work with simple rules instead of a model; answers are basic.
+Or run only the UI on built-in sample data: `npm --prefix frontend run dev:mock`.
+
+## Configuration
+
+All settings live in `backend/.env` (template: `backend/.env.example`). Settings marked *live* can
+also be changed in the app under Settings, without a restart.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `KB_DIR` | `../knowledge_base` | Folder to index (relative paths are from `backend/`) |
+| `DATA_DIR` | `../data` | Where the graph, vectors and logs are stored |
+| `LLM_PROVIDER` | `openai` | `openai` (any OpenAI-compatible URL) or `offline` |
+| `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL` | | Chat model endpoint, key and id |
+| `LLM_REASONING_EFFORT` | `high` | Effort for extraction, query writing, answering, review |
+| `LLM_REASONING_EFFORT_LIGHT` | `low` | Effort for simple steps (matching names, checks); empty = same as above |
+| `EMBEDDING_PROVIDER`, `EMBEDDING_BASE_URL`, `EMBEDDING_API_KEY`, `EMBEDDING_MODEL` | `openai`, OpenAI URL, (LLM key), `text-embedding-3-small` | Embeddings. **Changing the model needs a fresh `DATA_DIR`** (vectors of different models don't mix) |
+| `RELEVANCE_FLOOR` *(live)* | `0.35` | How close a passage must be to a question to be read |
+| `SIMILARITY_THRESHOLD` *(live)* | `0.55` | How similar two passages must be to get a similarity link (applies to the next Sync) |
+| `SAME_FILE_LINKS`, `SAME_FILE_THRESHOLD` *(live)* | `false`, `0.75` | Similarity links inside one file |
+| `SEED_CHUNKS`, `CHUNKS_PER_FILE` *(live)* | `3`, `5` | How many passages a question starts from, and per file |
+| `AUTO_ACCEPT` *(live)* | `true` | Use new facts right away (highlighted) or queue them for review |
+| `QUERY_MODE` *(live)* | `hybrid` | `hybrid` (v1 default) or `graph_first` (the original spec flow) |
+
+## Environments: pre-prod and prod
+
+One repository, two branches, two separate running setups.
+
+| | Branch | Who uses it | Suggested ports |
+| --- | --- | --- | --- |
+| **Pre-prod** | `preprod` | You, for testing changes | backend 8001, UI 5174 |
+| **Prod** | `main` | Pilot users | backend 8000, UI 5173 |
+
+- Changes go to `preprod` first. When they are approved, `preprod` is merged into `main` and
+  tagged (`v1.0.0`, `v1.1.0`, …); prod is updated to that tag. Rolling back = checking out the
+  previous tag.
+- Each environment needs its **own** checkout (or folder), `backend/.env`, `DATA_DIR` and,
+  ideally, its own API key, so pre-prod experiments never touch the pilot users' graph.
+- The UI's port and backend address come from `FRONTEND_PORT` and `BACKEND_URL`:
+
+```bash
+cd backend && .venv/bin/uvicorn app.main:app --port 8001
+```
+
+```bash
+FRONTEND_PORT=5174 BACKEND_URL=http://localhost:8001 npm --prefix frontend run dev
+```
+
+## Testing
+
+Unit tests (offline, no API calls, about 1 second):
+
+```bash
+cd backend && .venv/bin/python -m pytest -q tests
+```
+
+Question set against a running backend (uses your model, costs API calls). For a cold run, start
+with an empty `DATA_DIR` and Sync first; run it again for the warm result:
+
+```bash
+cd backend && .venv/bin/python eval/run_eval.py --label mytest
+```
+
+Live progress: `backend/eval/results/mytest.progress.txt`, or
+
+```bash
+cd backend && .venv/bin/python eval/status.py
+```
+
+v1 results on the sample files: 37/37 cold and 36/37 warm, median 11–14 s per answer
+(details in [`docs/v1-summary.md`](docs/v1-summary.md)).
+
+## Project layout
+
+```
+backend/
+  app/agent/       hybrid.py (answering), query.py (graph-first + helpers), extraction.py, describe.py
+  app/graph/       store, facts, schema map, views, review, purge, vocabulary
+  app/ingest/      sync, pipeline, chunking, similarity, re-checks, jobs
+  app/llm/         tasks.py (every prompt), OpenAI-compatible and offline providers
+  app/parsers/     one parser per file type
+  app/api/         REST + SSE routes
+  eval/            questions.json, run_eval.py, status.py
+  tests/           unit tests (offline)
+frontend/src/      chat, graph (Cytoscape), inspector, top bar
+knowledge_base/    7 sample files (a fictional company, Helios Analytics)
+docs/              spec-v1.md, v1-summary.md, IMPLEMENTATION.md, progress logs
+data/              graph, vectors, logs (git-ignored, one per environment)
+```
+
+## Known limits in v1
+
+- Tested on 7 sample files; quality on large real folders is not yet measured.
+- Built for hundreds to a few thousand files; some steps send all entity names to the model.
+- No login: anyone who can reach the ports can read everything. Keep it on localhost or behind a
+  proxy when sharing.
+- Background jobs live in memory; a restart loses a running Sync or learning step.
+- Scanned PDFs and images are not read (no OCR yet).
+
+The full list and the plan for v2 are in [`docs/v1-summary.md`](docs/v1-summary.md).
