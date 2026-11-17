@@ -1,0 +1,20 @@
+# secrets and local settings
+.env
+*.env.local
+.claude/
+
+# environments and builds
+.venv/
+node_modules/
+dist/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# graph data, vectors, logs, test runs (local to each environment)
+data/
+data-*/
+backend/eval/results/
+
+# OS
+.DS_Store

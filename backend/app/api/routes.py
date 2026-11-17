@@ -1,0 +1,247 @@
+"""REST API + SSE query stream (contract: docs/IMPLEMENTATION.md)."""
+from __future__ import annotations
+
+import json
+import queue
+import threading
+
+import pyoxigraph as ox
+from fastapi import APIRouter, Body, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
+
+from ..agent.hybrid import run_hybrid
+from ..agent.query import run_query
+from ..graph import facts as F
+from ..graph import purge as P
+from ..graph import review
+from ..graph import vocab as V
+from ..graph.store import term_to_json
+from ..graph.views import ALL_LAYERS, ViewBuilder, full_graph, graph_diff, node_detail
+from ..ingest import sync as S
+from ..state import AppContext
+
+router = APIRouter(prefix="/api")
+
+
+def ctx_of(request: Request) -> AppContext:
+    return request.app.state.ctx
+
+
+# ---- health & settings ---------------------------------------------------------------
+@router.get("/health")
+def health(request: Request):
+    ctx = ctx_of(request)
+    problems = ctx.settings.problems()
+    return {"ok": not problems, "offline": ctx.settings.offline, "model": ctx.llm.model,
+            "llm_provider": ctx.settings.llm_provider, "embedding_provider": ctx.settings.embedding_provider,
+            "configured": not problems, "problems": problems}
+
+
+@router.get("/settings")
+def get_settings(request: Request):
+    return ctx_of(request).settings.public()
+
+
+@router.patch("/settings")
+def patch_settings(request: Request, patch: dict = Body(...)):
+    ctx = ctx_of(request)
+    try:
+        ctx.settings.apply({k: v for k, v in patch.items() if k in ctx.settings.tunables()})
+    except (ValueError, TypeError) as e:
+        raise HTTPException(400, str(e))
+    return ctx.settings.public()
+
+
+# ---- sync -------------------------------------------------------------------------------
+@router.post("/sync/preview")
+def sync_preview(request: Request):
+    return S.preview(ctx_of(request))
+
+
+@router.post("/sync/run")
+def sync_run(request: Request, body: dict = Body(default={})):
+    ctx = ctx_of(request)
+    new_versions = (body or {}).get("new_versions") or {}
+    job = ctx.jobs.start(lambda progress: S.run_sync(ctx, new_versions, progress))
+    return {"job_id": job.id}
+
+
+@router.get("/jobs/{job_id}")
+def get_job(request: Request, job_id: str):
+    job = ctx_of(request).jobs.get(job_id)
+    if job is None:
+        raise HTTPException(404, "unknown job")
+    return job.to_api()
+
+
+# ---- query (SSE) -------------------------------------------------------------------------
+@router.post("/query")
+def query(request: Request, body: dict = Body(...)):
+    ctx = ctx_of(request)
+    question = str((body or {}).get("question") or "").strip()
+    if not question:
+        raise HTTPException(400, "question is required")
+    events: queue.Queue = queue.Queue()
+
+    def worker():  # the agent runs in one thread (it holds the store lock while inserting)
+        runner = run_query if ctx.settings.query_mode == "graph_first" else run_hybrid
+        for ev in runner(ctx, question):
+            events.put(ev)
+        events.put(None)
+
+    threading.Thread(target=worker, daemon=True).start()
+
+    def stream():
+        while True:
+            ev = events.get()
+            if ev is None:
+                break
+            yield f"data: {json.dumps(ev, default=str, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+# ---- graph views ---------------------------------------------------------------------------
+@router.get("/graph")
+def graph(request: Request, include_stale: bool = False, include_questions: bool = False, layers: str | None = None):
+    chosen = tuple(x.strip() for x in layers.split(",") if x.strip()) if layers else ALL_LAYERS
+    unknown = [x for x in chosen if x not in ALL_LAYERS]
+    if unknown:
+        raise HTTPException(400, f"unknown layers: {unknown}")
+    return full_graph(ctx_of(request).store, include_stale, include_questions, chosen)
+
+
+@router.get("/node")
+def node(request: Request, iri: str = Query(...)):
+    d = node_detail(ctx_of(request).store, iri)
+    if d is None:
+        raise HTTPException(404, "unknown node")
+    return d
+
+
+@router.get("/edge/evidence")
+def edge_evidence(request: Request, s: str, p: str, o: str):
+    store = ctx_of(request).store
+    receipts = []
+    for f in F.facts_about(store, s, statuses_ok=tuple(V.ALL_STATUSES)):
+        if f.p != p:
+            continue
+        target = f.o.value if isinstance(f.o, ox.NamedNode) else ViewBuilder(store).literal_node(f, "enrichment")["id"]
+        if o in (target, f.o.value) or F.norm_literal(o) == F.norm_literal(f.o.value):
+            for r in F.receipts_of(store, f.iri):
+                d = r.to_api()
+                d["conflicts_with"] = F.conflicts_of(store, f.iri)
+                receipts.append(d)
+    return {"receipts": receipts}
+
+
+# ---- enrichments & review --------------------------------------------------------------------
+@router.get("/enrichments")
+def enrichments(request: Request):
+    return F.runs(ctx_of(request).store)
+
+
+@router.get("/review-queue")
+def review_queue(request: Request):
+    return [r for r in F.runs(ctx_of(request).store) if r["review_status"] == "pending"]
+
+
+def _run_or_404(store, graph_id: str) -> str:
+    run = V.run_from_graph_id(graph_id)
+    if not store.quads(s=V.g_enrich(run), g=V.G_META):
+        raise HTTPException(404, f"unknown enrichment graph {graph_id}")
+    return run
+
+
+@router.post("/enrichments/{graph_id:path}/accept")
+def accept(request: Request, graph_id: str):
+    store = ctx_of(request).store
+    review.accept(store, _run_or_404(store, graph_id))
+    return {"ok": True}
+
+
+@router.post("/enrichments/{graph_id:path}/reject")
+def reject(request: Request, graph_id: str):
+    store = ctx_of(request).store
+    review.reject(store, _run_or_404(store, graph_id))
+    return {"ok": True}
+
+
+@router.get("/enrichments/{graph_id:path}")
+def enrichment(request: Request, graph_id: str):
+    store = ctx_of(request).store
+    run = _run_or_404(store, graph_id)
+    return {"graph_id": V.graph_id_of_run(run), **graph_diff(store, run)}
+
+
+# ---- files ---------------------------------------------------------------------------------------
+@router.get("/files")
+def files(request: Request):
+    store = ctx_of(request).store
+    out = []
+    for path, k in sorted(S.known_files(ctx_of(request)).items()):
+        chunks = len(store.quads(s=k["iri"], p=V.kg("hasChunk"), g=V.g_source(k["fid"])))
+        nv = store.value(k["iri"], V.kg("newVersionOf"), V.G_META)
+        out.append({"path": path, "iri": k["iri"], "status": k["status"], "chunks": chunks, "hash": k["hash"],
+                    "new_version_of": nv.value if nv is not None else None})
+    return out
+
+
+@router.post("/files/new-version")
+def new_version(request: Request, body: dict = Body(...)):
+    try:
+        result = S.apply_new_version(ctx_of(request), body["new_path"], body["old_path"])
+    except KeyError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True, **result}
+
+
+# ---- raw SPARQL console ----------------------------------------------------------------------------
+@router.post("/sparql")
+def sparql(request: Request, body: dict = Body(...)):
+    from ..graph.store import _UPDATE_RE, _mask_literals
+
+    q = str((body or {}).get("query") or "")
+    if _UPDATE_RE.search(_mask_literals(q)):
+        raise HTTPException(400, "read-only console: updates are not allowed")
+    try:
+        res = ctx_of(request).store.run_query(q, union=True)
+    except (SyntaxError, ValueError, OSError, RuntimeError) as e:
+        raise HTTPException(400, f"SPARQL error: {e}")
+    if res[0] == "boolean":
+        return {"boolean": res[1]}
+    if res[0] == "select":
+        _, variables, rows = res
+        return {"vars": variables, "rows": [{k: term_to_json(v) for k, v in r.items() if v is not None} for r in rows]}
+    triples = res[1]
+    return {"vars": ["s", "p", "o"], "rows": [{"s": term_to_json(t.subject), "p": term_to_json(t.predicate),
+                                               "o": term_to_json(t.object)} for t in triples]}
+
+
+# ---- schema map -------------------------------------------------------------------------------------
+@router.get("/schema-map")
+def schema_map(request: Request):
+    """Class-level map of live facts: [{subject_class, property, object_class, count, line}]."""
+    from ..graph.schema_map import get_map
+
+    return {"rows": [r.to_api() for r in get_map(ctx_of(request).store)]}
+
+
+# ---- purge ------------------------------------------------------------------------------------------
+@router.post("/purge/preview")
+def purge_preview(request: Request, body: dict = Body(default={})):
+    try:
+        return P.preview(ctx_of(request).store, (body or {}).get("before"))
+    except ValueError as e:
+        raise HTTPException(400, f"bad 'before' timestamp: {e}")
+
+
+@router.post("/purge")
+def purge(request: Request, body: dict = Body(default={})):
+    ctx = ctx_of(request)
+    body = body or {}
+    try:
+        return P.purge(ctx.store, ctx.settings.backup_dir, body.get("before"), bool(body.get("backup", True)), ctx.vectors)
+    except ValueError as e:
+        raise HTTPException(400, f"bad 'before' timestamp: {e}")

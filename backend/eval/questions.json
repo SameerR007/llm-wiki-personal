@@ -1,0 +1,447 @@
+{
+ "about": "Questions about the sample knowledge_base/ (7 files). keywords: every group must match (any alternative in a group); forbid: must not appear; calculations from stated values are allowed and shown; expect: answer | partial_or_answer | not_found.",
+ "cases": [
+  {
+   "set": "core",
+   "cat": "single",
+   "q": "Who is the CFO of Helios Analytics?",
+   "expect": "answer",
+   "keywords": [
+    [
+     "maria lopez"
+    ]
+   ]
+  },
+  {
+   "set": "core",
+   "cat": "single",
+   "q": "Where is Helios Analytics based?",
+   "expect": "answer",
+   "keywords": [
+    [
+     "munich"
+    ]
+   ]
+  },
+  {
+   "set": "core",
+   "cat": "single",
+   "q": "When is the Project Phoenix production cut-over planned?",
+   "expect": "answer",
+   "keywords": [
+    [
+     "15 may 2026",
+     "2026-05-15",
+     "may 15"
+    ]
+   ]
+  },
+  {
+   "set": "core",
+   "cat": "single",
+   "q": "What is the per-parcel fee in the Bluewave agreement?",
+   "expect": "answer",
+   "keywords": [
+    [
+     "12"
+    ]
+   ]
+  },
+  {
+   "set": "core",
+   "cat": "single",
+   "q": "How long does the Acme hosting contract run?",
+   "expect": "answer",
+   "keywords": [
+    [
+     "three years",
+     "3 years"
+    ]
+   ]
+  },
+  {
+   "set": "core",
+   "cat": "single",
+   "q": "Who is the account manager at Bluewave Logistics?",
+   "expect": "answer",
+   "keywords": [
+    [
+     "jonas weber"
+    ]
+   ]
+  },
+  {
+   "set": "core",
+   "cat": "single",
+   "q": "What is the Engineering department budget for 2026?",
+   "expect": "answer",
+   "keywords": [
+    [
+     "1,900,000",
+     "1900000",
+     "1.9 million",
+     "1 900 000"
+    ]
+   ]
+  },
+  {
+   "set": "core",
+   "cat": "single",
+   "q": "How many people work at Helios Analytics?",
+   "expect": "answer",
+   "keywords": [
+    [
+     "40"
+    ]
+   ]
+  },
+  {
+   "set": "core",
+   "cat": "conflict",
+   "q": "How much does cloud hosting for Project Phoenix cost per year?",
+   "expect": "answer",
+   "keywords": [
+    [
+     "50,000",
+     "50000"
+    ],
+    [
+     "48,000",
+     "48000"
+    ]
+   ]
+  },
+  {
+   "set": "core",
+   "cat": "list",
+   "q": "Which contracts did Maria Lopez sign?",
+   "expect": "answer",
+   "keywords": [
+    [
+     "hosting"
+    ],
+    [
+     "shipping"
+    ]
+   ]
+  },
+  {
+   "set": "core",
+   "cat": "list",
+   "q": "Who attended the Project Atlas kickoff?",
+   "expect": "answer",
+   "keywords": [
+    [
+     "priya"
+    ],
+    [
+     "tom becker"
+    ],
+    [
+     "jonas"
+    ]
+   ]
+  },
+  {
+   "set": "core",
+   "cat": "list",
+   "q": "Which vendors does Helios Analytics work with?",
+   "expect": "answer",
+   "keywords": [
+    [
+     "acme"
+    ],
+    [
+     "bluewave"
+    ]
+   ]
+  },
+  {
+   "set": "core",
+   "cat": "list",
+   "q": "What budget items does Project Phoenix have?",
+   "expect": "answer",
+   "keywords": [
+    [
+     "hosting"
+    ],
+    [
+     "training"
+    ]
+   ]
+  },
+  {
+   "set": "core",
+   "cat": "multi-hop",
+   "q": "Who does the owner of the Project Atlas rollout report to?",
+   "expect": "answer",
+   "keywords": [
+    [
+     "maria lopez"
+    ]
+   ]
+  },
+  {
+   "set": "core",
+   "cat": "multi-hop",
+   "q": "What does the shipping vendor for Project Atlas charge per parcel?",
+   "expect": "answer",
+   "keywords": [
+    [
+     "12"
+    ]
+   ]
+  },
+  {
+   "cat": "not-found",
+   "q": "What does Deloitte charge us?",
+   "expect": "not_found",
+   "set": "core"
+  },
+  {
+   "cat": "not-found",
+   "q": "How many employees does Bluewave Logistics have?",
+   "expect": "not_found",
+   "set": "core"
+  },
+  {
+   "cat": "not-found",
+   "q": "Who is the CEO of Helios Analytics?",
+   "expect": "not_found",
+   "set": "core"
+  },
+  {
+   "cat": "not-found",
+   "q": "What was the Finance department budget in 2025?",
+   "expect": "not_found",
+   "set": "core"
+  },
+  {
+   "set": "kinds",
+   "cat": "synonym",
+   "q": "Who is the finance chief at Helios?",
+   "expect": "answer",
+   "keywords": [
+    [
+     "maria lopez"
+    ]
+   ]
+  },
+  {
+   "set": "kinds",
+   "cat": "typo",
+   "q": "Who is the acount manger at Bluewave?",
+   "expect": "answer",
+   "keywords": [
+    [
+     "jonas weber"
+    ]
+   ]
+  },
+  {
+   "set": "kinds",
+   "cat": "german",
+   "q": "Wer ist die Finanzchefin von Helios Analytics?",
+   "expect": "answer",
+   "keywords": [
+    [
+     "maria lopez"
+    ]
+   ]
+  },
+  {
+   "set": "kinds",
+   "cat": "yes/no",
+   "q": "Does the Acme contract include backups?",
+   "expect": "answer",
+   "keywords": [
+    [
+     "yes",
+     "includes",
+     "include"
+    ]
+   ]
+  },
+  {
+   "cat": "yes/no",
+   "q": "Does Bluewave offer next-day delivery in France?",
+   "expect": "partial_or_answer",
+   "keywords": [
+    [
+     "germany"
+    ]
+   ],
+   "set": "kinds"
+  },
+  {
+   "set": "kinds",
+   "cat": "why",
+   "q": "Why did Tom Becker book a training with Acme Corp?",
+   "expect": "answer",
+   "keywords": [
+    [
+     "kubernetes"
+    ],
+    [
+     "thin",
+     "skill"
+    ]
+   ]
+  },
+  {
+   "set": "kinds",
+   "cat": "code",
+   "q": "What does the total_for_vendor function do?",
+   "expect": "answer",
+   "keywords": [
+    [
+     "sum",
+     "total"
+    ]
+   ]
+  },
+  {
+   "set": "kinds",
+   "cat": "detail",
+   "q": "What is the minimum monthly volume in the Bluewave agreement?",
+   "expect": "answer",
+   "keywords": [
+    [
+     "500"
+    ]
+   ]
+  },
+  {
+   "set": "kinds",
+   "cat": "detail",
+   "q": "Where are the sensor kits shipped from?",
+   "expect": "answer",
+   "keywords": [
+    [
+     "hamburg"
+    ]
+   ]
+  },
+  {
+   "set": "kinds",
+   "cat": "comparison",
+   "q": "Which costs more per year: hosting for Project Phoenix or shipping for Project Atlas?",
+   "expect": "answer",
+   "keywords": [
+    [
+     "shipping",
+     "atlas",
+     "bluewave"
+    ]
+   ]
+  },
+  {
+   "set": "kinds",
+   "cat": "temporal",
+   "q": "What happens in March 2026?",
+   "expect": "answer",
+   "keywords": [
+    [
+     "kickoff",
+     "3 march"
+    ],
+    [
+     "20 march"
+    ]
+   ]
+  },
+  {
+   "set": "kinds",
+   "cat": "relationship",
+   "q": "How is Tom Becker connected to Acme Corp?",
+   "expect": "answer",
+   "keywords": [
+    [
+     "phoenix"
+    ],
+    [
+     "training",
+     "kubernetes"
+    ]
+   ]
+  },
+  {
+   "set": "kinds",
+   "cat": "negation",
+   "q": "Which projects do not use Acme Corp?",
+   "expect": "answer",
+   "keywords": [
+    [
+     "atlas"
+    ]
+   ]
+  },
+  {
+   "set": "kinds",
+   "cat": "summary",
+   "q": "Summarize Project Phoenix.",
+   "expect": "answer",
+   "keywords": [
+    [
+     "acme"
+    ],
+    [
+     "cloud",
+     "hosting"
+    ]
+   ]
+  },
+  {
+   "set": "kinds",
+   "cat": "ambiguous",
+   "q": "Who owns hosting?",
+   "expect": "answer",
+   "keywords": [
+    [
+     "tom becker"
+    ],
+    [
+     "maria lopez"
+    ]
+   ]
+  },
+  {
+   "cat": "aggregate",
+   "q": "What is the total budget for Project Phoenix?",
+   "expect": "answer",
+   "keywords": [
+    [
+     "54,000",
+     "54000",
+     "54 000"
+    ],
+    [
+     "48,000",
+     "48000"
+    ],
+    [
+     "6,000",
+     "6000"
+    ]
+   ],
+   "set": "kinds"
+  },
+  {
+   "cat": "computed date",
+   "q": "When does the Bluewave agreement end?",
+   "expect": "answer",
+   "keywords": [
+    [
+     "2028"
+    ]
+   ],
+   "set": "kinds"
+  },
+  {
+   "cat": "false premise",
+   "q": "Why did Acme Corp cancel the Phoenix contract?",
+   "expect": "not_found",
+   "set": "kinds"
+  }
+ ]
+}
