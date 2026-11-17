@@ -1,5 +1,6 @@
 # secrets and local settings
 .env
+observability/.env
 *.env.local
 .claude/
 
@@ -18,3 +19,8 @@ backend/eval/results/
 
 # OS
 .DS_Store
+
+# self-hosted Langfuse (observability/): local volumes and backups, if any
+observability/data/
+observability/volumes/
+observability/backups/

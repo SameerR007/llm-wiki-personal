@@ -8,6 +8,7 @@ from typing import Callable
 
 import numpy as np
 
+from .. import tracing
 from ..embeddings.offline import HashedEmbeddings
 from ..graph import facts as F
 from ..graph import vocab as V
@@ -160,8 +161,29 @@ def _old_first_sentences(ctx: AppContext, fid: str) -> str:
 
 # ---- run --------------------------------------------------------------------------
 def run_sync(ctx: AppContext, new_versions: dict[str, str] | None = None, progress: Progress | None = None) -> dict:
+    """One Sync run (one Langfuse trace `sync` when tracing is on)."""
     progress = progress or (lambda f, m: None)
     new_versions = dict(new_versions or {})
+    with tracing.trace("sync", input={"kb_dir": str(ctx.settings.kb_dir), "new_versions": new_versions},
+                       as_type="chain") as root:
+        out = _run_sync(ctx, new_versions, progress)
+        if root:
+            root.update(output=_sync_summary(out), metadata={k: out[k] for k in (
+                "llm_calls", "similarity_links", "facts_added", "receipts_added", "conflicts", "superseded",
+                "stale_receipts", "stale_facts", "table_rows", "unchanged")})
+            root.trace_metadata(new=len(out["new"]), changed=len(out["changed"]), deleted=len(out["deleted"]),
+                                llm_calls=out["llm_calls"], facts_added=out["facts_added"], conflicts=out["conflicts"])
+        return out
+
+
+def _sync_summary(out: dict) -> dict:
+    return {"new": out["new"], "changed": out["changed"], "deleted": out["deleted"], "unchanged": out["unchanged"],
+            "new_entities": len(out["new_entities"]), "similarity_links": out["similarity_links"],
+            "table_rows": out["table_rows"], "facts_added": out["facts_added"], "conflicts": out["conflicts"],
+            "superseded": out["superseded"], "graph_ids": out["graph_ids"], "changes": out["changes"][:100]}
+
+
+def _run_sync(ctx: AppContext, new_versions: dict[str, str], progress: Progress) -> dict:
     with ctx.lock:
         problems = [p for p in ctx.settings.problems()]
         if problems:
@@ -184,7 +206,10 @@ def run_sync(ctx: AppContext, new_versions: dict[str, str] | None = None, progre
             fid = V.file_id(item.path)
             if kind == "changed":
                 retract_links_for_file(ctx, fid, V.STALE)
-            r = ingest_file(ctx, item, res.data[item.path], res.hashes[item.path])
+            with tracing.observation("ingest", input={"path": item.path, "kind": kind}) as sp:
+                r = ingest_file(ctx, item, res.data[item.path], res.hashes[item.path])
+                sp.update(output={"chunks": len(r.chunk_iris), "mentioned_entities": len(r.mentioned),
+                                  "new_entities": len(r.created_entities), "llm_calls": r.llm_calls})
             new_entities += r.created_entities
             processed_fids.append(fid)
 
@@ -194,39 +219,53 @@ def run_sync(ctx: AppContext, new_versions: dict[str, str] | None = None, progre
         predecessors = set(new_versions.values())
         run = R.SyncRun(ctx)
         stats = R.RecheckStats()
-        for path in res.deleted:
-            step += 1
-            progress(step / total * 0.7, f"Removing {path}")
-            k = known[path]
-            ctx.store.set_status(k["iri"], V.REMOVED)
-            retract_links_for_file(ctx, k["fid"], V.REMOVED)
-            ctx.vectors.delete(ctx.vectors.find(lambda m, fid=k["fid"]: m.get("file_id") == fid))
-            if path not in predecessors:
-                stats.merge(R.handle_deleted(ctx, k["fid"]))
+        if res.deleted:
+            with tracing.observation("remove", input={"deleted": res.deleted}) as sp:
+                for path in res.deleted:
+                    step += 1
+                    progress(step / total * 0.7, f"Removing {path}")
+                    k = known[path]
+                    ctx.store.set_status(k["iri"], V.REMOVED)
+                    retract_links_for_file(ctx, k["fid"], V.REMOVED)
+                    ctx.vectors.delete(ctx.vectors.find(lambda m, fid=k["fid"]: m.get("file_id") == fid))
+                    if path not in predecessors:
+                        stats.merge(R.handle_deleted(ctx, k["fid"]))
+                sp.update(output={"removed": len(res.deleted), "stale_receipts": stats.stale_receipts,
+                                  "stale_facts": stats.stale_facts})
 
         # 3. similarity links for everything ingested
         progress(0.75, "Linking similar chunks")
-        live_fids = {k["fid"] for k in known_files(ctx).values() if k["status"] == V.LIVE}
-        links = link_files(ctx, processed_fids, live_fids)
+        with tracing.observation("similarity", input={"files": len(processed_fids)}) as sp:
+            live_fids = {k["fid"] for k in known_files(ctx).values() if k["status"] == V.LIVE}
+            links = link_files(ctx, processed_fids, live_fids)
+            sp.update(output={"links": len(links)})
 
         # 3b. spreadsheet / table rows are relational already: load them into the graph now
         progress(0.77, "Loading spreadsheet rows into the graph")
-        tables = load_tables(ctx, [V.file_id(i.path) for _, i in work])
+        with tracing.observation("tables", input={"files": len(work)}) as sp:
+            tables = load_tables(ctx, [V.file_id(i.path) for _, i in work])
+            sp.update(output={"facts": tables["facts"], "graph_ids": tables["graph_ids"],
+                              "new_entities": len(tables["entities"]), "changes": tables["changes"][:50]})
 
         # 4. re-checks
         progress(0.8, "Re-checking known facts")
-        for kind, item in work:
-            fid = V.file_id(item.path)
-            if kind == "changed":
-                stats.merge(R.recheck_file(ctx, run, fid, V.file_iri(fid)))
-            elif item.path in new_versions:
-                old = known[new_versions[item.path]]
-                mark_new_version(ctx, fid, old["fid"])
-                stats.merge(R.recheck_file(ctx, run, fid, old["iri"]))
-                if new_versions[item.path] not in res.hashes:  # old file is gone
-                    ctx.store.set_status(old["iri"], V.REMOVED)
-            else:
-                stats.merge(R.recheck_file(ctx, run, fid, None))
+        with tracing.observation("recheck", input={"files": [i.path for _, i in work]}) as sp:
+            before = (stats.facts_added, stats.conflicts, stats.superseded, stats.stale_facts)
+            for kind, item in work:
+                fid = V.file_id(item.path)
+                if kind == "changed":
+                    stats.merge(R.recheck_file(ctx, run, fid, V.file_iri(fid)))
+                elif item.path in new_versions:
+                    old = known[new_versions[item.path]]
+                    mark_new_version(ctx, fid, old["fid"])
+                    stats.merge(R.recheck_file(ctx, run, fid, old["iri"]))
+                    if new_versions[item.path] not in res.hashes:  # old file is gone
+                        ctx.store.set_status(old["iri"], V.REMOVED)
+                else:
+                    stats.merge(R.recheck_file(ctx, run, fid, None))
+            sp.update(output={"facts_added": stats.facts_added - before[0], "conflicts": stats.conflicts - before[1],
+                              "superseded": stats.superseded - before[2], "stale_facts": stats.stale_facts - before[3],
+                              "receipts_added": stats.receipts_added, "touched": len(stats.touched)})
         # Marks for files that are not new in this sync are ignored here
         # (POST /api/files/new-version handles already-synced files).
 

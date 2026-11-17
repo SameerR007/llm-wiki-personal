@@ -157,6 +157,7 @@ also be changed in the app under Settings, without a restart.
 | `SEED_CHUNKS`, `CHUNKS_PER_FILE` *(live)* | `3`, `5` | How many passages a question starts from, and per file |
 | `AUTO_ACCEPT` *(live)* | `true` | Use new facts right away (highlighted) or queue them for review |
 | `QUERY_MODE` *(live)* | `hybrid` | `hybrid` (v1 default) or `graph_first` (the original spec flow) |
+| `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_HOST`, `APP_ENV` | empty | Optional tracing, see [Tracing](#tracing-optional-self-hosted-langfuse). Off while any of the first three is empty |
 
 ## Environments: pre-prod and prod
 
@@ -181,6 +182,71 @@ cd backend && .venv/bin/uvicorn app.main:app --port 8001
 ```bash
 FRONTEND_PORT=5174 BACKEND_URL=http://localhost:8001 npm --prefix frontend run dev
 ```
+
+## Tracing (optional, self-hosted Langfuse)
+
+See how each question and each Sync actually ran: every step, every LLM call with its prompt, answer,
+reasoning effort, duration and tokens. It uses [Langfuse](https://langfuse.com), run on your machine with
+Docker. Without the settings below the app behaves exactly as before (and it also runs without the
+`langfuse` package installed).
+
+**1. Start Langfuse** (needs Docker; first start downloads the images, then about a minute):
+
+```bash
+./observability/langfuse.sh up
+```
+
+This creates `observability/.env` with random secrets the first time (git-ignored, never commit it), starts
+the stack (`observability/docker-compose.yml`, Docker project `llm-wiki-langfuse`, data in Docker volumes)
+and sets up an organisation, the project `llm-wiki-personal`, its API keys and a login user.
+Open <http://localhost:3100>. The login is `admin@local.test`; the password is
+`LANGFUSE_INIT_USER_PASSWORD` in `observability/.env` (or run `./observability/langfuse.sh login`).
+Stop it with `./observability/langfuse.sh down` (data is kept); `status` shows the containers.
+
+**2. Connect the backend**: put these 4 settings in `backend/.env` (or run
+`./observability/langfuse.sh connect`, which adds the ones not set yet), then restart the backend:
+
+| Setting | Value |
+| --- | --- |
+| `LANGFUSE_PUBLIC_KEY` | `LANGFUSE_INIT_PROJECT_PUBLIC_KEY` from `observability/.env` (`pk-lf-…`) |
+| `LANGFUSE_SECRET_KEY` | `LANGFUSE_INIT_PROJECT_SECRET_KEY` from `observability/.env` (`sk-lf-…`) |
+| `LANGFUSE_HOST` | `http://localhost:3100` |
+| `APP_ENV` | `preprod` or `prod`: the Langfuse environment and a tag on every trace |
+
+The backend console then says `Tracing on: Langfuse at …`, and `GET /api/health` shows `"tracing": true`
+(keys are never returned). Pre-prod and prod can share one Langfuse; filter by environment in the UI.
+
+**What a question trace shows** (Langfuse → Tracing, trace name `question`):
+
+```
+question                 input: the question · output: answer text + status
+├─ understand            shape, needs_links, names found, matched entities/classes
+│  ├─ query_terms        (LLM call: prompt, JSON answer, effort, tokens, seconds)
+│  └─ match
+├─ graph_side            facts used as evidence, planned route, SPARQL, rows   ┐ run in
+│  └─ write_sparql (+ explore_route when links are followed)                  │ parallel
+├─ text_side             passages chosen (file, score, text)                   ┘
+│  └─ embed              (the question's embedding)
+├─ compose               sentences kept / dropped, cited facts and passages
+│  └─ compose_answer
+├─ review                verdict per sentence (ok + why), answers the question?
+│  └─ check_answer
+└─ learn                 background job after the answer: created / reused facts, changes
+   └─ extract
+```
+
+Trace metadata and tags: outcome (`answered`, `partial`, `no_data`, `failed`), shape, needs_links, matched
+entities, facts and passages cited, timings. A failed LLM call is marked as an error; an invalid-JSON
+retry as a warning. A **Sync** is one trace `sync` with a span per file (`ingest`: chunks, entities, LLM
+calls), `similarity`, `tables`, `recheck` and `remove`, and the change report as its output.
+
+**Turn it off**: empty `LANGFUSE_PUBLIC_KEY` (or any of the three) in `backend/.env` and restart. Tracing
+never blocks a question: traces are sent in the background, and if Langfuse is down those traces are
+dropped (the console shows export warnings) and the app carries on.
+
+**Privacy**: traces contain the full prompts, so they contain your file text, questions and answers. They
+are stored only in the local Langfuse (Docker volumes on this machine; its ports listen on 127.0.0.1 only,
+sign-up is off, usage telemetry is off). To delete all traces: `./observability/langfuse.sh wipe`.
 
 ## Testing
 
@@ -217,9 +283,11 @@ backend/
   app/parsers/     one parser per file type
   app/api/         REST + SSE routes
   eval/            questions.json, run_eval.py, status.py
+  app/tracing.py   optional Langfuse tracing (no-op when off)
   tests/           unit tests (offline)
 frontend/src/      chat, graph (Cytoscape), inspector, top bar
 knowledge_base/    7 sample files (a fictional company, Helios Analytics)
+observability/     self-hosted Langfuse (docker compose + langfuse.sh)
 docs/              spec-v1.md, v1-summary.md, IMPLEMENTATION.md, progress logs
 data/              graph, vectors, logs (git-ignored, one per environment)
 ```

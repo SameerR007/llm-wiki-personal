@@ -610,13 +610,25 @@ class QueryAgent:
 
 def run_query(ctx: AppContext, question: str) -> Iterator[dict]:
     """All events for one question, always ending with {type: done}."""
+    from .. import tracing
+    from .hybrid import finish_question_trace
+
     agent = QueryAgent(ctx, question)
-    try:
-        for ev in agent.run():
-            ev.pop("_used", None)
-            yield ev
-    except Exception as e:  # report and finish the stream cleanly
-        msg = f"{e.__class__.__name__}: {e}"
-        yield {"type": "error", "message": msg}
-        yield {"type": "answer", "status": "failed", "text": f"Query failed: {msg}", "rows": [], "sources": [], "used_facts": []}
+    final = None
+    with tracing.trace("question", as_type="agent", input={"question": question}, tags=["graph_first"],
+                       metadata={"query_mode": "graph_first"}) as root:
+        try:
+            for ev in agent.run():
+                ev.pop("_used", None)
+                if ev.get("type") == "answer":
+                    final = ev
+                yield ev
+        except Exception as e:  # report and finish the stream cleanly
+            msg = f"{e.__class__.__name__}: {e}"
+            yield {"type": "error", "message": msg}
+            final = {"type": "answer", "status": "failed", "text": f"Query failed: {msg}", "rows": [], "sources": [],
+                     "used_facts": []}
+            yield final
+        if root:
+            finish_question_trace(root, agent, final, "graph_first")
     yield {"type": "done"}

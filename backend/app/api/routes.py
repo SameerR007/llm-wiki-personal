@@ -9,6 +9,7 @@ import pyoxigraph as ox
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
+from .. import tracing
 from ..agent.hybrid import run_hybrid
 from ..agent.query import run_query
 from ..graph import facts as F
@@ -34,12 +35,12 @@ def health(request: Request):
     problems = ctx.settings.problems()
     return {"ok": not problems, "offline": ctx.settings.offline, "model": ctx.llm.model,
             "llm_provider": ctx.settings.llm_provider, "embedding_provider": ctx.settings.embedding_provider,
-            "configured": not problems, "problems": problems}
+            "configured": not problems, "problems": problems, "tracing": tracing.enabled()}
 
 
 @router.get("/settings")
 def get_settings(request: Request):
-    return ctx_of(request).settings.public()
+    return {**ctx_of(request).settings.public(), "tracing": tracing.enabled()}
 
 
 @router.patch("/settings")
@@ -49,7 +50,7 @@ def patch_settings(request: Request, patch: dict = Body(...)):
         ctx.settings.apply({k: v for k, v in patch.items() if k in ctx.settings.tunables()})
     except (ValueError, TypeError) as e:
         raise HTTPException(400, str(e))
-    return ctx.settings.public()
+    return {**ctx.settings.public(), "tracing": tracing.enabled()}
 
 
 # ---- sync -------------------------------------------------------------------------------

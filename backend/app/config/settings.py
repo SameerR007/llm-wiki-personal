@@ -70,6 +70,12 @@ class Settings:
     # hybrid = graph and text searched in parallel, one answer from both (default);
     # graph_first = the v1 flow (graph, then text only when the graph cannot answer).
     query_mode: str = "hybrid"
+    # Optional tracing to a self-hosted Langfuse: on only when the three LANGFUSE_* values are set.
+    langfuse_public_key: str = ""
+    langfuse_secret_key: str = ""
+    langfuse_host: str = ""
+    # Environment name (e.g. preprod, prod): the Langfuse environment and a tag on every trace.
+    app_env: str = ""
     # Not from .env: test hooks.
     extra: dict = field(default_factory=dict)
 
@@ -77,6 +83,11 @@ class Settings:
     @property
     def offline(self) -> bool:
         return self.llm_provider == "offline"
+
+    @property
+    def tracing(self) -> bool:
+        """Tracing is configured (keys and host set); never exposes the keys."""
+        return bool(self.langfuse_public_key.strip() and self.langfuse_secret_key.strip() and self.langfuse_host.strip())
 
     @property
     def store_path(self) -> Path:
@@ -135,6 +146,8 @@ class Settings:
             embedding_model=self.embedding_model,
             vector_backend=self.vector_backend,
             offline=self.offline,
+            tracing=self.tracing,
+            app_env=self.app_env,
             problems=self.problems(),
         )
         return out

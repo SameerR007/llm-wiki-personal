@@ -1,8 +1,11 @@
 """OpenAI-compatible embeddings endpoint."""
 from __future__ import annotations
 
+import time
+
 import numpy as np
 
+from .. import tracing
 from ..llm.base import LLMError, NotConfiguredError
 from .base import EmbeddingProvider, normalise
 
@@ -33,10 +36,18 @@ class OpenAIEmbeddings(EmbeddingProvider):
         vectors = []
         for i in range(0, len(texts), self.batch):
             batch = [t[:8000] or " " for t in texts[i : i + self.batch]]
-            try:
-                resp = client.embeddings.create(model=self.model, input=batch)
-            except Exception as e:
-                raise LLMError(f"Embedding call failed: {e}") from e
+            # one Langfuse embedding observation per call: a single text (a question) is shown in full,
+            # a batch (Sync) only by size and the first text, so file text is not duplicated in the trace
+            shown = batch[0] if len(batch) == 1 else {"texts": len(batch), "first": tracing.preview(batch[0], 200)}
+            with tracing.observation("embed", as_type="embedding", model=self.model, input=shown,
+                                     metadata={"texts": len(batch)}) as obs:
+                t = time.time()
+                try:
+                    resp = client.embeddings.create(model=self.model, input=batch)
+                except Exception as e:
+                    raise LLMError(f"Embedding call failed: {e}") from e
+                obs.update(usage_details=tracing.usage_of(resp), output={"vectors": len(resp.data)},
+                           metadata={"texts": len(batch), "secs": round(time.time() - t, 2)})
             vectors.extend(d.embedding for d in resp.data)
         m = normalise(np.array(vectors, dtype=np.float32))
         self.dim = m.shape[1]

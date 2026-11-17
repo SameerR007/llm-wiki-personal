@@ -21,6 +21,7 @@ from typing import Iterator
 import numpy as np
 import pyoxigraph as ox
 
+from .. import tracing
 from ..graph import facts as F
 from ..graph import vocab as V
 from ..graph.ontology import live_classes
@@ -47,6 +48,33 @@ class HybridAgent(QueryAgent):
         self.shape = "fact"
         self.needs_links = False
         self.timings: dict[str, float] = {}
+        self.cited = (0, 0)  # facts, passages cited by the shown answer (for the trace)
+
+    # ---- traced wrappers (run in the search threads) ---------------------------------------
+    def _traced_graph_side(self) -> dict:
+        with tracing.observation("graph_side", as_type="retriever",
+                                 input={"entities": [e["label"] for e in self.matched_entities],
+                                        "classes": [c["label"] for c in self.matched_classes],
+                                        "shape": self.shape, "needs_links": self.needs_links}) as sp:
+            g = self._graph_side()
+            if sp:
+                sp.update(output={"facts": [_fact_line(self.store, f) for f in list(g["facts"].values())[:60]],
+                                  "fact_count": len(g["facts"]), "rows": len(g["rows"]), "sparql": g["query"],
+                                  "route": self.last_route or None,
+                                  "steps": [ev.get("message") for ev in g["events"] if ev.get("message")]},
+                          metadata={"secs": round(g["secs"], 2)})
+            return g
+
+    def _traced_text_side(self) -> dict:
+        with tracing.observation("text_side", as_type="retriever", input={"question": self.question}) as sp:
+            txt = self._text_side()
+            if sp:
+                sp.update(output={"passages": [{"file": self._path(c["file"]), "score": c["score"],
+                                                "chunk": V.local_name(c["iri"]), "text": tracing.preview(c["text"], 240)}
+                                               for c in txt["chunks"]],
+                                  "steps": [ev.get("message") for ev in txt["events"] if ev.get("message")]},
+                          metadata={"secs": round(txt["secs"], 2)})
+            return txt
 
     # ---- graph side ---------------------------------------------------------------------
     def _graph_side(self) -> dict:
@@ -184,18 +212,24 @@ class HybridAgent(QueryAgent):
 
         # 1. understand the question
         t = time.time()
-        terms = tasks.query_terms(ctx.llm, self.question)
-        entities = F.live_entities(self.store)
-        classes = live_classes(self.store)
-        m = tasks.match(ctx.llm, self.question, terms["names"], terms["type_words"],
-                        [{"iri": e["iri"], "label": e["label"], "aliases": e["aliases"]} for e in entities],
-                        [{"iri": c["iri"], "label": c["label"]} for c in classes])
-        by_iri = {e["iri"]: e for e in entities}
-        cls_by_iri = {c["iri"]: c for c in classes}
-        self.matched_entities = [by_iri[i] for i in m["entities"]]
-        self.matched_classes = [cls_by_iri[i] for i in m["classes"]]
-        self.shape, self.needs_links = terms["shape"], terms["needs_links"]
-        self.is_list = terms["list_question"]
+        with tracing.observation("understand", input={"question": self.question}) as sp:
+            terms = tasks.query_terms(ctx.llm, self.question)
+            entities = F.live_entities(self.store)
+            classes = live_classes(self.store)
+            m = tasks.match(ctx.llm, self.question, terms["names"], terms["type_words"],
+                            [{"iri": e["iri"], "label": e["label"], "aliases": e["aliases"]} for e in entities],
+                            [{"iri": c["iri"], "label": c["label"]} for c in classes])
+            by_iri = {e["iri"]: e for e in entities}
+            cls_by_iri = {c["iri"]: c for c in classes}
+            self.matched_entities = [by_iri[i] for i in m["entities"]]
+            self.matched_classes = [cls_by_iri[i] for i in m["classes"]]
+            self.shape, self.needs_links = terms["shape"], terms["needs_links"]
+            self.is_list = terms["list_question"]
+            sp.update(output={"shape": self.shape, "needs_links": self.needs_links, "list_question": self.is_list,
+                              "names": terms["names"], "type_words": terms["type_words"],
+                              "matched_entities": [e["label"] for e in self.matched_entities],
+                              "matched_classes": [c["label"] for c in self.matched_classes],
+                              "graph_entities": len(entities), "graph_classes": len(classes)})
         self.timings["understand"] = time.time() - t
         lead = "graph" if self.shape in tasks.GRAPH_LED else "text"
         yield step("match", f"Question shape: {self.shape} ({lead} leads"
@@ -207,8 +241,9 @@ class HybridAgent(QueryAgent):
         # 2. graph and text in parallel
         t = time.time()
         with ThreadPoolExecutor(max_workers=2) as pool:
-            fg = pool.submit(self._graph_side)
-            ft = pool.submit(self._text_side)
+            # each side runs in a copy of this context, so its spans and LLM calls nest under this question's trace
+            fg = pool.submit(tracing.bind(self._traced_graph_side))
+            ft = pool.submit(tracing.bind(self._traced_text_side))
             g, txt = fg.result(), ft.result()
         self.timings["graph"], self.timings["text"] = g["secs"], txt["secs"]
         self.timings["search"] = time.time() - t
@@ -229,10 +264,14 @@ class HybridAgent(QueryAgent):
         fact_payload, fact_quotes = self._fact_payload(f_ids)
         chunk_payload = [{"id": cid, "file": self._path(c["file"]), "file_summary": self._summary(c["file"]),
                           "text": c["text"]} for cid, c in c_ids.items()]
-        out = tasks.compose_answer(ctx.llm, self.question, self.shape, fact_payload, chunk_payload,
-                                   graph_leads=self.shape in tasks.GRAPH_LED)
-        self.timings["compose"] = time.time() - t
-        kept, dropped, cited_facts, cited_chunks = self._verify(out["sentences"], f_ids, c_ids, fact_quotes)
+        with tracing.observation("compose", input={"facts": len(fact_payload), "passages": len(chunk_payload)}) as sp:
+            out = tasks.compose_answer(ctx.llm, self.question, self.shape, fact_payload, chunk_payload,
+                                       graph_leads=self.shape in tasks.GRAPH_LED)
+            self.timings["compose"] = time.time() - t
+            kept, dropped, cited_facts, cited_chunks = self._verify(out["sentences"], f_ids, c_ids, fact_quotes)
+            sp.update(output={"status": out["status"], "sentences": len(out["sentences"]), "kept": len(kept),
+                              "dropped_without_evidence": dropped, "cited_facts": cited_facts,
+                              "cited_passages": cited_chunks, "missing": out["missing"], "reason": out["reason"]})
         if dropped:
             yield step("answer", f"Dropped {len(dropped)} claim(s) that cite no evidence: "
                                  + " | ".join(d[:90] for d in dropped[:3]))
@@ -245,7 +284,14 @@ class HybridAgent(QueryAgent):
             items = [{"id": f"S{n + 1}", "kind": k["kind"], "sentence": k["text"],
                       "evidence": k.get("_evidence_text") or (all_ev if k["kind"] == "explanation" else [])}
                      for n, k in enumerate(kept)]
-            review = tasks.check_answer(ctx.llm, self.question, items)
+            with tracing.observation("review", as_type="evaluator", input={"sentences": len(items)}) as sp:
+                review = tasks.check_answer(ctx.llm, self.question, items)
+                sp.update(output={"answers_question": review["answers_question"], "why": review["why"],
+                                  "verdicts": {it["id"]: {"ok": review["verdicts"][it["id"]]["ok"],
+                                                          "why": review["verdicts"][it["id"]]["why"],
+                                                          "kind": it["kind"],
+                                                          "sentence": tracing.preview(it["sentence"], 200)}
+                                               for it in items}})
             self.timings["check"] = time.time() - t
             bad = [(k, review["verdicts"][it["id"]]["why"]) for it, k in zip(items, kept)
                    if not review["verdicts"][it["id"]]["ok"]]
@@ -275,6 +321,7 @@ class HybridAgent(QueryAgent):
         if status == "partial" and out["missing"]:
             text += f"\n\nNot stated in your files: {out['missing']}"
         sources = self._sources(kept, f_ids, c_ids)
+        self.cited = (len(cited_facts), len(cited_chunks))
         vb = ViewBuilder(self.store)
         used = [f_ids[i] for i in cited_facts]
         set_outcome(self.store, q_iri, "answered" if status == "answered" else "partial", used_facts=[f.iri for f in used])
@@ -435,6 +482,15 @@ def start_learning(ctx: AppContext, question: str, q_iri: str, chunks: list[dict
     """Extract relational facts from the cited passages in a background job; returns the job id."""
 
     def work(progress) -> dict:
+        # runs in the job thread inside a copy of the question's context (tracing.bind below), so this span and
+        # the extraction's LLM calls are children of the question's trace, even after the answer was sent
+        with tracing.observation("learn", as_type="chain", input={
+                "question": question, "passages": [V.local_name(c["iri"]) for c in chunks]}) as sp:
+            out = _learn(progress)
+            sp.update(output={k: out.get(k) for k in ("graph_id", "created", "reused", "changes", "note", "pending")})
+            return out
+
+    def _learn(progress) -> dict:
         progress(0.1, "Extracting facts from the cited passages")
         # The model call runs without the store lock (it only reads); only the writes take the lock, so the
         # next question is never blocked behind a slow extraction.
@@ -449,7 +505,7 @@ def start_learning(ctx: AppContext, question: str, q_iri: str, chunks: list[dict
         return {"graph_id": gid, **diff, "created": len(res.created_facts), "reused": len(res.reused_facts),
                 "changes": change_lines(ctx.store, res), "pending": not ctx.settings.auto_accept}
 
-    return ctx.jobs.start(work).id
+    return ctx.jobs.start(tracing.bind(work)).id
 
 
 def change_lines(store, res) -> list[str]:
@@ -479,16 +535,52 @@ def change_lines(store, res) -> list[str]:
 def run_hybrid(ctx: AppContext, question: str) -> Iterator[dict]:
     """All events for one question, always ending with {type: done}."""
     agent = HybridAgent(ctx, question)
-    try:
-        for ev in agent.run():
-            ev.pop("_used", None)
-            yield ev
-    except Exception as e:  # report and finish the stream cleanly
-        msg = f"{e.__class__.__name__}: {e}"
-        yield {"type": "error", "message": msg}
-        yield {"type": "answer", "status": "failed", "text": f"Query failed: {msg}", "rows": [], "sources": [],
-               "used_facts": []}
+    final = None
+    with tracing.trace("question", as_type="agent", input={"question": question}, tags=["hybrid"],
+                       metadata={"query_mode": "hybrid"}) as root:
+        try:
+            for ev in agent.run():
+                ev.pop("_used", None)
+                if ev.get("type") == "answer":
+                    final = ev
+                yield ev
+        except Exception as e:  # report and finish the stream cleanly
+            msg = f"{e.__class__.__name__}: {e}"
+            yield {"type": "error", "message": msg}
+            final = {"type": "answer", "status": "failed", "text": f"Query failed: {msg}", "rows": [], "sources": [],
+                     "used_facts": []}
+            yield final
+        if root:
+            finish_question_trace(root, agent, final, "hybrid")
     yield {"type": "done"}
+
+
+def finish_question_trace(root, agent, final: dict | None, mode: str) -> None:
+    """The question trace's output (answer + status) and metadata (shape, matches, outcome, timings, counts)."""
+    final = final or {}
+    status = final.get("status") or "failed"
+    facts, passages = getattr(agent, "cited", (0, 0))
+    meta = {
+        "query_mode": mode,
+        "shape": getattr(agent, "shape", None),
+        "needs_links": getattr(agent, "needs_links", None),
+        "list_question": getattr(agent, "is_list", None),
+        "matched_entities": [e["label"] for e in getattr(agent, "matched_entities", [])],
+        "matched_classes": [c["label"] for c in getattr(agent, "matched_classes", [])],
+        "outcome": status,
+        "timings": final.get("timings") or {k: round(v, 1) for k, v in getattr(agent, "timings", {}).items()},
+        "facts_cited": facts,
+        "passages_cited": passages,
+        "sources": len(final.get("sources") or []),
+        "used_facts": len(final.get("used_facts") or []),
+        "learn_job": final.get("learn_job"),
+    }
+    root.update(output={"status": status, "text": final.get("text", ""), "missing": final.get("missing") or None,
+                        "reason": final.get("reason") or None}, metadata=meta)
+    root.trace_metadata(outcome=status, shape=meta["shape"], needs_links=meta["needs_links"],
+                        matched_entities=meta["matched_entities"], facts_cited=meta["facts_cited"],
+                        passages_cited=passages, total_s=(meta["timings"] or {}).get("total"))
+    root.trace_tags([tracing._env, "question", mode, f"outcome:{status}"])
 
 
 __all__ = ["HybridAgent", "run_hybrid", "shortest_path", "start_learning", "change_lines", "NO_DATA_TEXT"]
