@@ -320,7 +320,7 @@ export function ChatPane({ wide }: { wide: boolean }) {
         {(turns.length > 0 || app.pane === 'closed') && (
           <div className="chat-toolbar">
             <span className="spacer" />
-            {app.pane === 'closed' && !empty && (
+            {app.pane === 'closed' && (
               <button className="btn small ghost" onClick={() => app.setPane('split')} title="Open the graph next to the chat">
                 <IconGraph size={15} /> Show graph
               </button>

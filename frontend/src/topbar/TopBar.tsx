@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { api, MOCK, type Settings } from '../api';
 import { useApp } from '../store';
-import { IconCode, IconFolder, IconGear, IconLogo, IconMoon, IconMore, IconAuto, IconSun, IconSync, IconTrash } from '../components/icons';
+import { IconCode, IconFolder, IconGear, IconGraph, IconLogo, IconMoon, IconMore, IconAuto, IconSun, IconSync, IconTrash } from '../components/icons';
 import { middlePath } from '../format';
 import { PurgeModal } from './PurgeModal';
 import { SparqlModal } from './SparqlModal';
@@ -147,6 +147,15 @@ export function TopBar({ theme, setTheme }: { theme: ThemePref; setTheme: (t: Th
           <span className="hide-narrow">Auto-accept</span>
         </label>
         <span className="tb-sep" aria-hidden />
+        <button
+          className={`btn ghost icon-btn${app.pane !== 'closed' ? ' active' : ''}`}
+          onClick={() => app.setPane(app.pane === 'closed' ? 'split' : 'closed')}
+          aria-label={app.pane === 'closed' ? 'Open the graph panel' : 'Close the graph panel'}
+          aria-pressed={app.pane !== 'closed'}
+          title={app.pane === 'closed' ? 'Open the graph panel' : 'Close the graph panel'}
+        >
+          <IconGraph size={18} />
+        </button>
         <div className="popover-wrap">
           <button
             className="btn ghost icon-btn"

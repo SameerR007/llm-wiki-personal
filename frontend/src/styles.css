@@ -2237,3 +2237,10 @@ details > summary {
   .welcome-sub { margin: 14px 0 8px; }
   .kb-card { padding: 10px 14px 10px 10px; }
 }
+
+/* a toggled top-bar icon button (graph panel open) */
+.btn.ghost.icon-btn.active,
+.btn.ghost.icon-btn[aria-pressed='true'] {
+  background: var(--brand-soft);
+  color: var(--brand);
+}
