@@ -4,11 +4,10 @@ import { shortGraph, shortIri, tail } from '../api/iri';
 import { useApp } from '../store';
 import { EnrichmentList } from './Enrichments';
 
-type Tab = 'details' | 'enrichments' | 'review';
-
 export function Inspector() {
   const app = useApp();
-  const [tab, setTab] = useState<Tab>('details');
+  const tab = app.inspector.tab;
+  const setTab = app.setInspectorTab;
   const [queue, setQueue] = useState<Enrichment[]>([]);
   const autoAccept = app.settings?.auto_accept !== false;
 
@@ -18,10 +17,6 @@ export function Inspector() {
       .then(setQueue)
       .catch(() => setQueue([]));
   }, [app.enrichVersion, app.graphVersion]);
-
-  useEffect(() => {
-    if (app.selection) setTab('details');
-  }, [app.selection]);
 
   const showReview = !autoAccept || queue.length > 0;
 
@@ -39,6 +34,9 @@ export function Inspector() {
             Review{queue.length ? ` (${queue.length})` : ''}
           </button>
         )}
+        <button className="tab-close" onClick={app.closeInspector} aria-label="Close details" title="Close details">
+          ✕
+        </button>
       </div>
       <div className="pane-body" role="tabpanel">
         {tab === 'details' && <Details />}
@@ -63,7 +61,7 @@ function Details() {
   if (!selection)
     return (
       <div className="empty">
-        Click a node or edge in the graph to inspect it. Clicking an edge shows the quotes (receipts) it came from.
+        Click a node or edge in the graph, or a source under an answer, to inspect it. An edge shows the quotes (receipts) it came from.
       </div>
     );
   if (selection.type === 'node') return <NodeView iri={selection.iri} />;

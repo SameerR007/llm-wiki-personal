@@ -1050,3 +1050,214 @@ table.grid th {
 
 .learned summary { cursor: pointer; font-size: 12px; color: var(--muted, #888); margin-top: 6px; }
 .learned li.conflict { color: var(--danger, #c0392b); }
+
+/* ---------- chat-first layout: chat fills the window; the graph pane slides in */
+.chat-pane {
+  min-width: 0;
+}
+.chat {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.chat.wide .chat-log > *,
+.chat.wide .chat-input > textarea {
+  width: 100%;
+  max-width: 860px;
+  margin-left: auto;
+  margin-right: auto;
+}
+.chat.wide .chat-input {
+  justify-content: center;
+}
+.chat.wide .chat-input > textarea {
+  margin-right: 0;
+}
+.graph-region {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  animation: pane-in 0.28s ease-out;
+  border-left: 1px solid var(--border);
+}
+@keyframes pane-in {
+  from {
+    transform: translateX(40px);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .graph-region {
+    animation: none;
+  }
+}
+.graph-header {
+  background: var(--panel);
+}
+.graph-header .view-title {
+  font-size: 12px;
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.graph-header .pane-ctl {
+  display: inline-flex;
+  gap: 2px;
+}
+.graph-header .btn[aria-pressed='true'] {
+  background: var(--panel-2);
+  border-color: var(--border-strong);
+}
+.graph-body {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+.graph-col {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.insp-col {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--panel);
+}
+.tabs .tab-close {
+  flex: none;
+  padding: 9px 10px;
+  color: var(--muted);
+}
+
+/* highlight legend for the shown question */
+.view-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  align-items: center;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel);
+  font-size: 12px;
+}
+.view-strip .key {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.view-strip .key i {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  display: inline-block;
+}
+.view-strip .key.used {
+  color: var(--used);
+  font-weight: 600;
+}
+.view-strip .key.used i {
+  border: 3px double var(--used);
+}
+.view-strip .key.new {
+  color: var(--accent);
+  font-weight: 600;
+}
+.view-strip .key.new i {
+  border: 3px solid var(--accent);
+}
+.view-strip .key.zero {
+  color: var(--muted);
+  font-weight: 400;
+}
+.view-strip .key.emph {
+  color: var(--text);
+  white-space: normal;
+}
+.view-strip .key.emph i {
+  border: 3px solid var(--primary);
+  box-shadow: 0 0 0 3px var(--emph-soft);
+}
+
+/* answer card: which kind of graph highlight applies */
+.graph-use {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+}
+.use-tag {
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-weight: 600;
+}
+.use-tag.used {
+  color: var(--used);
+  background: var(--used-soft);
+}
+.use-tag.new {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.source-btn {
+  all: unset;
+  display: block;
+  cursor: pointer;
+  width: 100%;
+  border-radius: 4px;
+}
+.source-btn:hover .quote {
+  text-decoration: underline;
+  text-decoration-color: var(--border-strong);
+}
+.source-btn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.source.fact {
+  border-left-style: double;
+  border-left-width: 4px;
+}
+.source .kind {
+  font-weight: 600;
+  color: var(--text-2);
+}
+.turn.active > .q-bubble {
+  box-shadow: 0 0 0 2px var(--used-soft), 0 0 0 3px var(--used);
+}
+:root {
+  --emph-soft: rgba(47, 95, 208, 0.22);
+}
+/* a narrow graph pane stacks the details under the graph */
+.graph-body {
+  container-type: inline-size;
+}
+@container (max-width: 720px) {
+  .graph-body-inner {
+    flex-direction: column;
+  }
+  .graph-body-inner > .resizer {
+    display: none;
+  }
+  .graph-body-inner > .insp-col {
+    width: auto !important;
+    height: 45%;
+    border-top: 1px solid var(--border);
+  }
+}
+.graph-body-inner {
+  flex: 1;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+}

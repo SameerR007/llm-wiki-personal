@@ -10,6 +10,7 @@ from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
 from .. import tracing
+from ..history import learn_result
 from ..agent.hybrid import run_hybrid
 from ..agent.query import run_query
 from ..graph import facts as F
@@ -83,12 +84,19 @@ def query(request: Request, body: dict = Body(...)):
     if not question:
         raise HTTPException(400, "question is required")
     events: queue.Queue = queue.Queue()
+    # The question's saved view (for the UI's history): written here, never read by the agent.
+    qid = ctx.history.create(question)
 
     def worker():  # the agent runs in one thread (it holds the store lock while inserting)
         runner = run_query if ctx.settings.query_mode == "graph_first" else run_hybrid
-        for ev in runner(ctx, question):
-            events.put(ev)
-        events.put(None)
+        try:
+            for ev in runner(ctx, question):
+                if ev.get("type") == "answer":
+                    ev = {**ev, "question_id": qid}
+                _save_event(ctx, qid, ev)
+                events.put(ev)
+        finally:
+            events.put(None)
 
     threading.Thread(target=worker, daemon=True).start()
 
@@ -101,6 +109,36 @@ def query(request: Request, body: dict = Body(...)):
 
     return StreamingResponse(stream(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+def _save_event(ctx: AppContext, qid: str, ev: dict) -> None:
+    try:
+        ctx.history.record_event(qid, ev)
+        if ev.get("type") == "answer" and ev.get("learn_job"):
+            ctx.jobs.watch(ev["learn_job"], lambda job: ctx.history.set_learn(qid, learn_result(job)))
+    except Exception:  # the saved view is a UI convenience; it never breaks a question
+        pass
+
+
+# ---- saved question views (chat history) ----------------------------------------------------
+@router.get("/questions")
+def questions(request: Request, limit: int = Query(50, ge=1, le=500), full: bool = False):
+    """Recent questions, oldest first. `full=true` returns whole records (as GET /api/questions/{id})."""
+    return ctx_of(request).history.list(limit, full)
+
+
+@router.get("/questions/{qid}")
+def question(request: Request, qid: str):
+    rec = ctx_of(request).history.get(qid)
+    if rec is None:
+        raise HTTPException(404, "unknown question")
+    return rec
+
+
+@router.delete("/questions")
+def clear_questions(request: Request):
+    """Forget the saved chat history (the graph and the facts learned from questions are kept)."""
+    return {"deleted": ctx_of(request).history.clear()}
 
 
 # ---- graph views ---------------------------------------------------------------------------

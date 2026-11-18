@@ -107,4 +107,7 @@ export const httpApi: Api = {
   sparql: (query) => req('POST', '/sparql', { query }),
   purgePreview: (before) => req('POST', '/purge/preview', before ? { before } : {}),
   purge: (before, backup) => req('POST', '/purge', before ? { before, backup } : { backup }),
+  questions: (limit = 50) => req('GET', `/questions?${qs({ limit: String(limit), full: true })}`),
+  question: (id) => req('GET', `/questions/${encodeURIComponent(id)}`),
+  clearQuestions: () => req('DELETE', '/questions'),
 };

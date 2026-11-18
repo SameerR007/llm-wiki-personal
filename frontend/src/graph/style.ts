@@ -137,6 +137,10 @@ export function buildStyle(): cytoscape.StylesheetStyle[] {
     { selector: 'edge.used', style: { 'line-color': used, 'target-arrow-color': used, width: 3, opacity: 1, 'z-index': 21, label: 'data(label)' } },
     { selector: 'node.pulse', style: { 'border-width': 7, 'overlay-color': accent, 'overlay-opacity': 0.18, 'overlay-padding': 6 } },
     { selector: 'edge.pulse', style: { width: 5, 'overlay-color': accent, 'overlay-opacity': 0.15, 'overlay-padding': 3 } },
+    { selector: 'edge.cited', style: { 'line-color': used, 'target-arrow-color': used, width: 2, 'line-style': 'dashed', opacity: 1, 'z-index': 18 } },
+    // The source the user clicked: emphasised on top of its question's highlights.
+    { selector: 'node.emph', style: { 'border-width': 4, 'border-color': primary, 'border-style': 'solid', 'overlay-color': primary, 'overlay-opacity': 0.16, 'overlay-padding': 8, 'z-index': 40, 'font-weight': 700 } },
+    { selector: 'edge.emph', style: { width: 5, 'line-color': primary, 'target-arrow-color': primary, 'overlay-color': primary, 'overlay-opacity': 0.12, 'overlay-padding': 4, label: 'data(label)', 'z-index': 40 } },
     { selector: '.dim', style: { opacity: 0.12 } },
 
     { selector: 'node:selected', style: { 'border-width': 3, 'border-color': primary, 'border-style': 'solid', 'z-index': 30, 'font-weight': 700 } },

@@ -11,6 +11,7 @@ from .embeddings.base import EmbeddingProvider
 from .embeddings.factory import make_embeddings
 from .graph.ontology import seed_ontology
 from .graph.store import GraphStore
+from .history import QuestionHistory
 from .ingest.jobs import JobManager
 from .llm.base import LLMProvider
 from .llm.factory import make_llm
@@ -26,6 +27,8 @@ class AppContext:
     llm: LLMProvider
     embedder: EmbeddingProvider
     jobs: JobManager = field(default_factory=JobManager)
+    # saved question views for the UI (API layer only; never read when answering)
+    history: QuestionHistory = field(default_factory=lambda: QuestionHistory(None))
 
     @property
     def lock(self):
@@ -43,4 +46,5 @@ def build_context(settings: Settings | None = None, *, in_memory: bool = False,
         vectors=make_vectorstore(settings, persist=not in_memory),
         llm=llm or make_llm(settings),
         embedder=embedder or make_embeddings(settings),
+        history=QuestionHistory(None if in_memory else settings.questions_path),
     )

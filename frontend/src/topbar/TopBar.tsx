@@ -46,6 +46,15 @@ export function TopBar({ theme, setTheme }: { theme: ThemePref; setTheme: (t: Th
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [app.health?.ok]);
 
+  // Pending review items, so the queue is reachable while the graph pane is closed.
+  const [pending, setPending] = useState(0);
+  useEffect(() => {
+    api
+      .reviewQueue()
+      .then((q) => setPending(q.length))
+      .catch(() => setPending(0));
+  }, [app.enrichVersion, app.graphVersion]);
+
   const aaKey = findKey(app.settings, 'auto_accept') ?? 'auto_accept';
   const autoAccept = app.settings ? app.settings[aaKey] !== false : true;
 
@@ -82,6 +91,18 @@ export function TopBar({ theme, setTheme }: { theme: ThemePref; setTheme: (t: Th
         <input type="checkbox" checked={autoAccept} disabled={!app.settings} onChange={(e) => patch({ [aaKey]: e.target.checked })} />
         Auto-accept
       </label>
+      {pending > 0 && (
+        <button
+          className="btn"
+          onClick={() => {
+            if (app.pane === 'closed') app.setPane('split');
+            app.openInspector('review');
+          }}
+          title="New facts waiting for your review"
+        >
+          Review ({pending})
+        </button>
+      )}
       <button className="btn primary" onClick={() => setModal('sync')}>
         Sync
       </button>

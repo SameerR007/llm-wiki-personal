@@ -98,6 +98,10 @@ class Settings:
         return self.data_dir / "vectors"
 
     @property
+    def questions_path(self) -> Path:
+        return self.data_dir / "questions"
+
+    @property
     def backup_dir(self) -> Path:
         return self.data_dir / "backups"
 

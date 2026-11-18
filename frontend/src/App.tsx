@@ -69,34 +69,95 @@ function Shell() {
   const app = useApp();
   const [theme, setTheme] = useState<ThemePref>(() => load('kg.theme', 'system'));
   const resolved = useResolvedTheme(theme);
-  const [left, setLeft] = useState(() => load('kg.left', 360));
-  const [right, setRight] = useState(() => load('kg.right', 360));
+  // share of the window the chat takes in split mode (the graph pane gets the rest)
+  const [ratio, setRatio] = useState(() => load('kg.split', 0.5));
+  const [inspW, setInspW] = useState(() => load('kg.inspector', 340));
+  const panesRef = useRef<HTMLDivElement>(null);
   useEffect(() => save('kg.theme', theme), [theme]);
-  useEffect(() => save('kg.left', left), [left]);
-  useEffect(() => save('kg.right', right), [right]);
-  const clamp = (v: number) => Math.max(240, Math.min(window.innerWidth * 0.45, v));
+  useEffect(() => save('kg.split', ratio), [ratio]);
+  useEffect(() => save('kg.inspector', inspW), [inspW]);
+  const { pane } = app;
 
   return (
     <div className="app">
       <TopBar theme={theme} setTheme={setTheme} />
-      <div className="panes">
-        <section className="pane" style={{ width: left, flex: 'none' }} aria-label="Chat">
-          <ChatPane />
-        </section>
-        <Resizer label="Resize chat pane" onDelta={(dx) => setLeft((w) => clamp(w + dx))} />
-        <section className="pane center" aria-label="Graph">
-          <GraphPane theme={resolved} />
-        </section>
-        <Resizer label="Resize inspector pane" onDelta={(dx) => setRight((w) => clamp(w - dx))} />
-        <section className="pane" style={{ width: right, flex: 'none' }} aria-label="Inspector">
-          <Inspector />
-        </section>
+      <div className={`panes mode-${pane}`} ref={panesRef}>
+        {pane !== 'max' && (
+          <section className="pane chat-pane" style={pane === 'split' ? { flex: `0 0 ${(ratio * 100).toFixed(2)}%` } : { flex: 1 }} aria-label="Chat">
+            <ChatPane wide={pane === 'closed'} />
+          </section>
+        )}
+        {pane === 'split' && (
+          <Resizer
+            label="Resize chat and graph"
+            onDelta={(dx) => {
+              const w = panesRef.current?.clientWidth || window.innerWidth;
+              setRatio((r) => Math.max(0.22, Math.min(0.78, r + dx / w)));
+            }}
+          />
+        )}
+        {pane !== 'closed' && (
+          <section className="pane center graph-region" aria-label="Graph">
+            <GraphHeader />
+            <div className="graph-body">
+              <div className="graph-body-inner">
+              <div className="graph-col">
+                <GraphPane theme={resolved} />
+              </div>
+              {app.inspector.open && (
+                <>
+                  <Resizer label="Resize details" onDelta={(dx) => setInspW((w: number) => Math.max(240, Math.min(640, w - dx)))} />
+                  <div className="insp-col" style={{ width: inspW }}>
+                    <Inspector />
+                  </div>
+                </>
+              )}
+              </div>
+            </div>
+          </section>
+        )}
       </div>
       {app.toast && (
         <div className={`toast${app.toast.kind === 'error' ? ' error' : ''}`} role={app.toast.kind === 'error' ? 'alert' : 'status'}>
           {app.toast.text}
         </div>
       )}
+    </div>
+  );
+}
+
+/** Title and pane controls of the graph pane: details, split, maximise, close. */
+function GraphHeader() {
+  const app = useApp();
+  const v = app.view;
+  return (
+    <div className="pane-header graph-header">
+      <h2>Graph</h2>
+      {v && (
+        <span className="view-title" title={v.label}>
+          {v.kind === 'question' ? `“${v.label}”` : v.label}
+        </span>
+      )}
+      <span className="spacer" />
+      <button
+        className="btn small ghost"
+        aria-pressed={app.inspector.open}
+        onClick={() => (app.inspector.open ? app.closeInspector() : app.openInspector())}
+        title="Node details, enrichments timeline and review queue"
+      >
+        Details
+      </button>
+      <span className="pane-ctl" role="group" aria-label="Graph pane size">
+        <button className="btn small ghost" aria-pressed={app.pane === 'split'} onClick={() => app.setPane('split')} title="Split: chat and graph side by side">
+          ◫ Split
+        </button>
+        <button className="btn small ghost" aria-pressed={app.pane === 'max'} onClick={() => app.setPane('max')} title="Maximise the graph">
+          ⤢ Maximise
+        </button>
+        <button className="btn small ghost" onClick={() => app.setPane('closed')} aria-label="Close the graph pane" title="Close the graph (chat fills the window)">
+          ✕
+        </button>
+      </span>
     </div>
   );
 }

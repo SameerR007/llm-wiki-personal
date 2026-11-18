@@ -35,6 +35,9 @@ export interface GEdge {
   status: Status | string;
   graph: string;
   score?: number;
+  /** Fact edges carry the rdf:Statement IRI of the fact (matches Receipt.statement of a fact source). */
+  fact?: boolean;
+  statement?: string;
 }
 
 export interface GraphData {
@@ -43,10 +46,13 @@ export interface GraphData {
 }
 
 export interface Receipt {
-  statement: string;
+  /** Fact IRI for a source that came from a graph fact; null/empty for a text passage the answer cited. */
+  statement: string | null;
   quote: string;
   chunk: string;
   file: string;
+  /** File path (answer sources only). */
+  path?: string;
   status: Status | string;
 }
 
@@ -148,31 +154,63 @@ export type StepStage =
 
 export type AnswerStatus = 'answered' | 'partial' | 'no_data' | 'failed';
 
+export interface AnswerPayload {
+  status: AnswerStatus;
+  text: string;
+  /** Why nothing was found (status no_data). */
+  reason?: string;
+  /** What the question asked that the files do not state (status partial). */
+  missing?: string;
+  /** Question shape the backend detected (fact, list, why, ...). */
+  shape?: string;
+  /** Seconds per step: understand, graph, text, search, compose, total. */
+  timings?: Record<string, number>;
+  /** Background job that stores the new facts from the cited passages (GET /api/jobs/{id}). */
+  learn_job?: string | null;
+  rows?: Record<string, unknown>[];
+  sources: Receipt[];
+  used_facts: GEdge[];
+  created_graph?: string | null;
+  /** Id of the saved question view (GET /api/questions/{id}). */
+  question_id?: string;
+}
+
 export type QueryEvent =
   | { type: 'step'; stage: StepStage | string; message: string }
   | { type: 'sparql'; query: string }
   | { type: 'triples'; graph_id: string; nodes: GNode[]; edges: GEdge[] }
-  | {
-      type: 'answer';
-      status: AnswerStatus;
-      text: string;
-      /** Why nothing was found (status no_data). */
-      reason?: string;
-      /** What the question asked that the files do not state (status partial). */
-      missing?: string;
-      /** Question shape the backend detected (fact, list, why, ...). */
-      shape?: string;
-      /** Seconds per step: understand, graph, text, search, compose, total. */
-      timings?: Record<string, number>;
-      /** Background job that stores the new facts from the cited passages (GET /api/jobs/{id}). */
-      learn_job?: string | null;
-      rows?: Record<string, unknown>[];
-      sources: Receipt[];
-      used_facts: GEdge[];
-      created_graph?: string | null;
-    }
+  | ({ type: 'answer' } & AnswerPayload)
   | { type: 'done' }
   | { type: 'error'; message: string };
+
+/** What the background learning job of a question stored. */
+export interface LearnResult {
+  state: 'running' | 'done' | 'failed' | 'interrupted';
+  job_id?: string;
+  graph_id?: string | null;
+  nodes?: GNode[];
+  edges?: GEdge[];
+  created?: number;
+  reused?: number;
+  changes?: string[];
+  note?: string | null;
+  pending?: boolean;
+}
+
+/** A saved question view (GET /api/questions/{id}); the chat restores its history from these. */
+export interface QuestionRecord {
+  id: string;
+  question: string;
+  asked_at: string;
+  status: AnswerStatus | 'running' | 'interrupted';
+  steps: { stage: string; message: string }[];
+  sparql: string[];
+  triples?: { graph_id: string; nodes: GNode[]; edges: GEdge[] } | null;
+  answer?: AnswerPayload | null;
+  learn?: LearnResult | null;
+  cited_chunks: { chunk: string; file?: string | null; path?: string | null }[];
+  error?: string | null;
+}
 
 export interface GraphQuery {
   include_stale: boolean;
@@ -201,4 +239,8 @@ export interface Api {
   sparql(query: string): Promise<SparqlResult>;
   purgePreview(before?: string): Promise<{ counts: PurgeCounts }>;
   purge(before: string | undefined, backup: boolean): Promise<PurgeResult>;
+  /** Saved question views, oldest first (full records). */
+  questions(limit?: number): Promise<QuestionRecord[]>;
+  question(id: string): Promise<QuestionRecord>;
+  clearQuestions(): Promise<{ deleted: number }>;
 }

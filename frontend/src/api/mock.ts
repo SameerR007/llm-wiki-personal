@@ -14,6 +14,7 @@ import type {
   NodeDetail,
   NodeProperty,
   QueryEvent,
+  QuestionRecord,
   Receipt,
   Settings,
 } from './types';
@@ -35,7 +36,9 @@ const literals: Lit[] = [];
 const receipts = new Map<string, Receipt[]>(); // edge id -> receipts
 const enrichments: Enrichment[] = [];
 const enrichDiff = new Map<string, { nodes: string[]; edges: string[] }>();
-const jobs = new Map<string, Job & { started: number }>();
+type MockJob = Job & { started: number; duration?: number; finish?: (j: MockJob) => void };
+const jobs = new Map<string, MockJob>();
+const questions: QuestionRecord[] = [];
 const hiddenAt = new Map<string, string>(); // id -> ISO date it became hidden
 
 let settings: Settings = {
@@ -216,6 +219,9 @@ function seed() {
       const g = GRAPH + 'enrich/q0';
       const e1 = addEdge(RES + 'ent/project_phoenix', KG + 'usesTechnology', RES + 'ent/kubernetes', 'enrichment', g);
       const e2 = addEdge(RES + 'ent/project_phoenix', KG + 'usesTechnology', RES + 'ent/aws', 'enrichment', g);
+      e1.fact = e2.fact = true;
+      e1.statement = RES + 'stmt/q0-1';
+      e2.statement = RES + 'stmt/q0-2';
       receipts.set(e1.id, [rc('stmt/q0-1', 'Phoenix runs on Kubernetes in AWS', 'architecture-1', 'Engineering/phoenix/architecture.md')]);
       receipts.set(e2.id, [
         rc('stmt/q0-2', 'Phoenix runs on Kubernetes in AWS eu-central-1', 'architecture-1', 'Engineering/phoenix/architecture.md'),
@@ -241,6 +247,67 @@ function seed() {
   hiddenAt.set(rej.graph_id, '2026-11-11T14:05:00Z');
   enrichments.push({ graph_id: GRAPH + 'enrich/sync-2026-11-09', kind: 'sync', question: null, created_at: '2026-11-09T08:00:00Z', review_status: 'accepted', triple_count: 42 });
   enrichDiff.set(GRAPH + 'enrich/sync-2026-11-09', { nodes: [RES + 'file/globex_nda'], edges: [] });
+  seedQuestions();
+}
+
+/** Two earlier questions, as the backend would restore them (GET /api/questions). */
+function seedQuestions() {
+  const tech = diffOf(GRAPH + 'enrich/q0');
+  const techSources = tech.edges.flatMap((e) => (receipts.get(e.id) ?? []).map((r) => ({ ...r, path: r.file })));
+  const q0 = newRecord('Which technologies does Project Phoenix use?', '2026-11-10T09:12:00Z');
+  Object.assign(q0, {
+    status: 'answered',
+    steps: [
+      { stage: 'record', message: 'Recorded question q0' },
+      { stage: 'match', message: 'Question shape: list (graph leads). Entities: Project Phoenix' },
+      { stage: 'retrieve', message: 'Read 2 passages from 2 files (best 0.86).' },
+      { stage: 'answer', message: 'Answered from 0 fact(s) and 2 passage(s) (1.4s)' },
+      { stage: 'learn', message: 'Learning facts from 2 cited passage(s) in the background' },
+    ],
+    sparql: [`SELECT ?tech WHERE {\n  res:ent/project_phoenix kg:usesTechnology ?t .\n  ?t rdfs:label ?tech .\n}`],
+    answer: {
+      status: 'answered',
+      text: 'Project Phoenix runs on Kubernetes in AWS (eu-central-1).',
+      shape: 'list',
+      rows: [],
+      sources: [
+        { statement: null, quote: 'Phoenix runs on Kubernetes in AWS eu-central-1, fronted by an API gateway.', chunk: RES + 'chunk/architecture-1', file: RES + 'file/architecture', path: 'Engineering/phoenix/architecture.md', status: 'live' },
+        { statement: null, quote: 'moving Phoenix to AWS', chunk: RES + 'chunk/2026_02_14_acme_sync-1', file: RES + 'file/2026_02_14_acme_sync', path: 'Meetings/2026-02-14_acme_sync.md', status: 'live' },
+      ],
+      used_facts: [],
+      learn_job: 'learn-q0',
+      question_id: q0.id,
+      timings: { understand: 0.4, graph: 0.5, text: 0.6, compose: 1.4, total: 2.6 },
+    },
+    learn: { state: 'done', job_id: 'learn-q0', graph_id: 'enrich/q0', nodes: tech.nodes, edges: tech.edges, created: tech.edges.length, reused: 0, changes: tech.edges.map((e) => `New: Project Phoenix --${e.label}--> ${tail(e.target)}`), note: null, pending: false },
+    cited_chunks: [
+      { chunk: RES + 'chunk/architecture-1', file: RES + 'file/architecture', path: 'Engineering/phoenix/architecture.md' },
+      { chunk: RES + 'chunk/2026_02_14_acme_sync-1', file: RES + 'file/2026_02_14_acme_sync', path: 'Meetings/2026-02-14_acme_sync.md' },
+    ],
+  } satisfies Partial<QuestionRecord>);
+  void techSources;
+  const q1 = newRecord('Which technologies does Project Phoenix run on?', '2026-11-12T10:05:00Z');
+  Object.assign(q1, {
+    status: 'answered',
+    steps: [
+      { stage: 'record', message: 'Recorded question q1' },
+      { stage: 'match', message: 'Question shape: list (graph leads). Entities: Project Phoenix' },
+      { stage: 'answer', message: 'Answered from 2 fact(s) and 0 passage(s) (1.1s)' },
+    ],
+    sparql: [],
+    answer: {
+      status: 'answered',
+      text: 'Project Phoenix uses Kubernetes and AWS.',
+      shape: 'list',
+      rows: [],
+      sources: techSources,
+      used_facts: tech.edges,
+      learn_job: null,
+      question_id: q1.id,
+      timings: { understand: 0.3, graph: 0.4, text: 0.4, compose: 1.1, total: 1.9 },
+    },
+    cited_chunks: [],
+  } satisfies Partial<QuestionRecord>);
 }
 
 function rc(stmt: string, quote: string, chunk: string, file: string, status = 'live'): Receipt {
@@ -325,7 +392,35 @@ function hiddenItems(before?: string) {
 
 let qCounter = 1;
 
-async function mockQuery(question: string, emit: (e: QueryEvent) => void, signal?: AbortSignal) {
+function newRecord(question: string, askedAt = new Date().toISOString()): QuestionRecord {
+  const r: QuestionRecord = { id: 'mq-' + Math.random().toString(36).slice(2, 10), question, asked_at: askedAt, status: 'running', steps: [], sparql: [], triples: null, answer: null, learn: null, cited_chunks: [], error: null };
+  questions.push(r);
+  return r;
+}
+
+/** Mirrors the backend's saved question view (app/history.py). */
+function recordEvent(r: QuestionRecord, e: QueryEvent) {
+  if (e.type === 'step') r.steps.push({ stage: e.stage, message: e.message });
+  else if (e.type === 'sparql') r.sparql.push(e.query);
+  else if (e.type === 'triples') r.triples = { graph_id: e.graph_id, nodes: e.nodes, edges: e.edges };
+  else if (e.type === 'error') r.error = e.message;
+  else if (e.type === 'answer') {
+    const { type: _t, ...a } = e;
+    void _t;
+    r.answer = structuredClone(a);
+    r.status = e.status;
+    r.cited_chunks = e.sources.filter((x) => !x.statement).map((x) => ({ chunk: x.chunk, file: x.file, path: x.path ?? x.file }));
+    if (e.learn_job) r.learn = { state: 'running', job_id: e.learn_job };
+  } else if (e.type === 'done' && r.status === 'running') r.status = 'failed';
+}
+
+async function mockQuery(question: string, emitRaw: (e: QueryEvent) => void, signal?: AbortSignal) {
+  const rec = newRecord(question);
+  const emit = (e: QueryEvent) => {
+    const ev = e.type === 'answer' ? { ...e, question_id: rec.id } : e;
+    recordEvent(rec, ev);
+    emitRaw(ev);
+  };
   const step = async (stage: string, message: string, ms = 450) => {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     emit({ type: 'step', stage, message });
@@ -379,12 +474,73 @@ async function mockQuery(question: string, emit: (e: QueryEvent) => void, signal
     return;
   }
 
-  // First question about Phoenix/Acme: extraction path, creates the worked-example facts.
-  await step('match', 'Matched entities Project Phoenix, Acme Corp.');
-  await step('try_graph', 'Described matches (2 hops): no supplier or cost property fits. Falling back to source text.');
-  await step('retrieve', 'Seed chunks: acme_contract-1 (0.88), budget_2026-3 (0.74). Expanded to 5 chunks from 2 files.', 700);
-  await step('extract', 'Proposed class kg:Contract; properties kg:supplier, kg:serves, kg:annualCost, kg:signedBy.', 800);
-  await step('resolve', 'Acme Corp, Project Phoenix, Maria Lopez matched existing entities. 1 new node: acme_phoenix_contract.');
+  // Why/how/summary questions: answered from text passages only; nothing is learned (the graph pane stays closed).
+  if (/^\s*(why|how|summari[sz]e)\b/.test(q)) {
+    await step('match', 'Question shape: why (text leads). Entities: Project Phoenix, Acme Corp');
+    await step('retrieve', 'Read 2 passages from 2 files (best 0.82).', 600);
+    await step('answer', 'Answered from 0 fact(s) and 2 passage(s) (1.2s)');
+    emit({
+      type: 'answer',
+      status: 'answered',
+      text: 'Phoenix moves to AWS because Acme Corp hosts production there under the 2026 contract, and the February sync agreed to migrate before the Berlin offsite.',
+      shape: 'why',
+      rows: [],
+      sources: [
+        { statement: null, quote: 'Production hosting is provided by Acme Corp under the 2026 contract.', chunk: RES + 'chunk/architecture-3', file: RES + 'file/architecture', path: 'Engineering/phoenix/architecture.md', status: 'live' },
+        { statement: null, quote: 'moving Phoenix to AWS before the Berlin offsite in March', chunk: RES + 'chunk/2026_02_14_acme_sync-1', file: RES + 'file/2026_02_14_acme_sync', path: 'Meetings/2026-02-14_acme_sync.md', status: 'live' },
+      ],
+      used_facts: [],
+      learn_job: null,
+      timings: { understand: 0.4, graph: 0.3, text: 0.5, compose: 1.2, total: 2.1 },
+    });
+    emit({ type: 'done' });
+    return;
+  }
+
+  // First question about Phoenix/Acme: answered from a passage and an existing fact; the background
+  // learning job then adds the worked-example contract facts (both highlight kinds).
+  await step('match', 'Question shape: fact (graph leads). Entities: Project Phoenix, Acme Corp');
+  await step('describe', 'Project Phoenix --usesTechnology--> AWS (1 fact). No supplier or cost property yet.');
+  await step('retrieve', 'Read 3 passages from 2 files (best 0.88).', 700);
+  await step('answer', 'Answered from 1 fact(s) and 2 passage(s) (1.8s)');
+  const old = edges.get(`${RES}ent/project_phoenix|${KG}usesTechnology|${RES}ent/aws`);
+  const used = old ? [old] : [];
+  const passage1 = { statement: null, quote: 'Acme Corp will provide cloud hosting for Project Phoenix at €50,000 per year.', chunk: RES + 'chunk/acme_contract-1', file: RES + 'file/acme_contract', path: 'Vendors/acme_contract.pdf', status: 'live' };
+  const passage2 = { statement: null, quote: 'Project Phoenix | cloud hosting | €50,000 | Maria Lopez', chunk: RES + 'chunk/budget_2026-3', file: RES + 'file/budget_2026', path: 'Finance/budget_2026.xlsx', status: 'live' };
+  const awsReceipt = (old && receipts.get(old.id)?.[0]) || null;
+  const jobId = 'learn-' + qid;
+  jobs.set(jobId, {
+    id: jobId,
+    status: 'running',
+    progress: 0,
+    message: 'Starting',
+    started: Date.now(),
+    duration: 2500,
+    finish: (j) => {
+      const res = learnContract(qid, question, qIri, contractId, autoAccept);
+      j.result = res;
+      rec.learn = { state: 'done', job_id: jobId, ...structuredClone(res) };
+    },
+  });
+  emit({
+    type: 'answer',
+    status: 'answered',
+    text:
+      'Acme Corp provides cloud hosting for Project Phoenix at €50,000 per year (acme_contract.pdf), confirmed by the 2026 budget row. Phoenix runs on AWS.' +
+      (autoAccept ? '' : '\n\nNew facts from this answer will wait for review.'),
+    shape: 'fact',
+    rows: [],
+    sources: [passage1, passage2, ...(awsReceipt ? [{ ...awsReceipt, path: awsReceipt.file }] : [])],
+    used_facts: used,
+    learn_job: jobId,
+    timings: { understand: 0.5, graph: 0.6, text: 0.7, compose: 1.8, total: 3.1 },
+  });
+  await step('learn', 'Learning facts from 2 cited passage(s) in the background', 0);
+  emit({ type: 'done' });
+}
+
+/** The learning job of the first Phoenix question: the worked-example contract facts. */
+function learnContract(qid: string, question: string, qIri: string, contractId: string, autoAccept: boolean) {
   const g = GRAPH + 'enrich/' + qid;
   const status = autoAccept ? 'live' : 'pending';
   const newNodes: string[] = [];
@@ -398,7 +554,6 @@ async function mockQuery(question: string, emit: (e: QueryEvent) => void, signal
   addNode({ id: cid, label: 'Acme Phoenix hosting contract', kind: 'entity', type: 'Contract', layer: 'enrichment', status, graph: g });
   newNodes.push(cid);
   const r1 = rc(`stmt/${qid}-1`, 'Acme Corp will provide cloud hosting for Project Phoenix', 'acme_contract-1', 'Vendors/acme_contract.pdf', status);
-  const r2 = rc(`stmt/${qid}-2`, 'at €50,000 per year', 'acme_contract-1', 'Vendors/acme_contract.pdf', status);
   const r3 = rc(`stmt/${qid}-3`, 'Project Phoenix | cloud hosting | €50,000 | Maria Lopez', 'budget_2026-3', 'Finance/budget_2026.xlsx', status);
   const r4 = rc(`stmt/${qid}-4`, 'Signed by Maria Lopez.', 'acme_contract-1', 'Vendors/acme_contract.pdf', status);
   for (const [p, o, rs] of [
@@ -407,49 +562,28 @@ async function mockQuery(question: string, emit: (e: QueryEvent) => void, signal
     ['serves', RES + 'ent/project_phoenix', [r1, r3]],
     ['signedBy', RES + 'ent/maria_lopez', [r4]],
   ] as [string, string, Receipt[]][]) {
-    const e = addEdge(cid, p === 'a' ? RDF_TYPE : KG + p, o, 'enrichment', g, { status, label: p });
+    const e = addEdge(cid, p === 'a' ? RDF_TYPE : KG + p, o, 'enrichment', g, { status, label: p, fact: p !== 'a', statement: rs[0].statement ?? undefined });
     receipts.set(e.id, rs);
     newEdges.push(e.id);
   }
   literals.push(
     { subject: cid, predicate: KG + 'annualCost', label: 'annualCost', value: '50000', is_iri: false, graph: g, status },
     { subject: cid, predicate: KG + 'currency', label: 'currency', value: 'EUR', is_iri: false, graph: g, status },
-    { subject: cid, predicate: KG + 'service', label: 'service', value: 'cloud hosting', is_iri: false, graph: g, status },
   );
-  receipts.set(`${cid}|${KG}annualCost|50000`, [r2, r3]);
-  const qe = addEdge(qIri, KG + 'created', cid, 'questions', GRAPH + 'questions', { label: 'created' });
-  void qe;
+  addEdge(qIri, KG + 'created', cid, 'questions', GRAPH + 'questions', { label: 'created' });
   enrichDiff.set(g, { nodes: newNodes, edges: newEdges });
-  enrichments.push({
+  enrichments.push({ graph_id: g, kind: 'query', question, created_at: new Date().toISOString(), review_status: autoAccept ? 'accepted' : 'pending', triple_count: 14 });
+  const d = diffOf(g);
+  return {
     graph_id: g,
-    kind: 'query',
-    question,
-    created_at: new Date().toISOString(),
-    review_status: autoAccept ? 'accepted' : 'pending',
-    triple_count: 14,
-  });
-  await step('insert', `Inserted 14 triples into graph:enrich/${qid} (${autoAccept ? 'auto-accepted' : 'pending review'}).`);
-  emit({ type: 'triples', ...diffOf(g) });
-  const sparql = `SELECT ?supplier ?cost WHERE {\n  ?c a kg:Contract ;\n     kg:serves res:ent/project_phoenix ;\n     kg:supplier ?s ;\n     kg:annualCost ?cost .\n  ?s rdfs:label ?supplier .\n}`;
-  emit({ type: 'sparql', query: sparql });
-  await step('sparql', 'SPARQL returned 1 row.');
-  await step('answer', 'Writing the answer from the SPARQL rows and receipts.');
-  const used = newEdges.map((i) => edges.get(i)!).filter((e) => e.predicate !== RDF_TYPE);
-  // Also used: an older fact from q0.
-  const old = edges.get(`${RES}ent/project_phoenix|${KG}usesTechnology|${RES}ent/aws`);
-  if (old) used.push(old);
-  emit({
-    type: 'answer',
-    status: 'answered',
-    text:
-      'Acme Corp provides cloud hosting for Project Phoenix at €50,000 per year (acme_contract.pdf), confirmed by the 2026 budget row.' +
-      (autoAccept ? '' : '\n\nThese facts are pending review.'),
-    rows: [{ supplier: 'Acme Corp', cost: '50000' }],
-    sources: [r1, r2, r3],
-    used_facts: used,
-    created_graph: g,
-  });
-  emit({ type: 'done' });
+    nodes: d.nodes,
+    edges: d.edges,
+    created: 3,
+    reused: 0,
+    changes: ['New: Acme Phoenix hosting contract --supplier--> Acme Corp', 'New: Acme Phoenix hosting contract --serves--> Project Phoenix', 'New: Acme Phoenix hosting contract --signedBy--> Maria Lopez'],
+    note: null,
+    pending: !autoAccept,
+  };
 }
 
 // ---------------------------------------------------------------- sync
@@ -461,7 +595,7 @@ function runSyncJob(_newVersions: Record<string, string>): string {
   return id;
 }
 
-function finishSync(job: Job & { started: number }) {
+function finishSync(job: MockJob) {
   const stamp = new Date().toISOString();
   const g = GRAPH + 'enrich/sync-' + stamp.slice(0, 19).replace(/[:T]/g, '-');
   const before = new Set(nodes.keys());
@@ -511,17 +645,25 @@ export const mockApi: Api = {
     const j = jobs.get(id);
     if (!j) throw new Error('Unknown job');
     if (j.status === 'running') {
-      const p = Math.min(1, (Date.now() - j.started) / 3500);
+      const p = Math.min(1, (Date.now() - j.started) / (j.duration ?? 3500));
       j.progress = p;
-      j.message = p < 0.25 ? 'Scanning and hashing files' : p < 0.55 ? 'Parsing and chunking 2 files' : p < 0.85 ? 'Summaries, mentions and embeddings' : 'Similarity links';
+      j.message = j.finish
+        ? 'Extracting facts from the cited passages'
+        : p < 0.25
+          ? 'Scanning and hashing files'
+          : p < 0.55
+            ? 'Parsing and chunking 2 files'
+            : p < 0.85
+              ? 'Summaries, mentions and embeddings'
+              : 'Similarity links';
       if (p >= 1) {
-        finishSync(j);
+        (j.finish ?? finishSync)(j);
         j.status = 'done';
-        j.message = 'Sync finished';
+        j.message = j.finish ? 'Learned' : 'Sync finished';
       }
     }
-    const { started: _s, ...rest } = j;
-    void _s;
+    const { started: _s, duration: _d, finish: _f, ...rest } = j;
+    void _s, void _d, void _f;
     return latency(rest, 60);
   },
   query: (question, onEvent, signal) => mockQuery(question, onEvent, signal),
@@ -616,5 +758,16 @@ export const mockApi: Api = {
     for (const it of items) (it.kind === 'node' ? nodes : edges).delete(it.id);
     for (const e of [...edges.values()]) if (!nodes.has(e.source) || !nodes.has(e.target)) edges.delete(e.id);
     return latency({ backup_path: backup ? `data/backups/purge-${new Date().toISOString().slice(0, 10)}.nq` : undefined, deleted: counts }, 600);
+  },
+  questions: (limit = 50) => latency(questions.slice(-limit), 150),
+  async question(id) {
+    const r = questions.find((q) => q.id === id);
+    if (!r) throw new Error('unknown question');
+    return latency(r);
+  },
+  async clearQuestions() {
+    const n = questions.length;
+    questions.length = 0;
+    return latency({ deleted: n });
   },
 };

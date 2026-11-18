@@ -45,9 +45,18 @@ Design: [`docs/spec-v1.md`](docs/spec-v1.md) · What v1 built and why it differs
   and highlighted in the graph. Explanations and computed values are never stored as facts.
 - Works across languages and wording (a German question, a typo, "finance chief" for CFO).
 
+**Chat first, graph when it matters**
+- The chat fills the window. The graph slides in beside it only when an answer used facts from the
+  graph or the question added new facts, and shows just those: **Used for this answer** (blue) and
+  **New facts from this question** (orange). "Show whole graph" shows everything with the highlights on top.
+- Click any source under an answer to see it in the graph (a passage with its file, or a fact with
+  its quote). Expand a node's neighbours on click and go back. Split, maximise or close the graph pane.
+- Every question's view is saved in the backend, so the chat history and each question's graph view
+  survive a reload. Each question is still answered on its own (no conversation memory).
+
 **Reviewing what the AI added**
-- Graph view with layers (structure, mentions, similarity, enrichments, classes); new nodes and
-  edges are highlighted; facts an answer used are highlighted too.
+- Graph view with layers (structure, mentions, similarity, enrichments, classes) when the whole
+  graph is shown; new nodes and edges and the facts an answer used are highlighted.
 - Inspector: node details, every fact with its quote and source file, conflicts.
 - **Auto-accept** on (default): new facts are used right away and highlighted. Off: they wait in a
   review queue and are not used by other answers until you accept them.

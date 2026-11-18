@@ -1,29 +1,24 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, type AnswerStatus, type GEdge, type GNode, type QueryEvent, type Receipt } from '../api';
+import { api, type AnswerPayload, type AnswerStatus, type GEdge, type GNode, type LearnResult, type QueryEvent, type QuestionRecord, type Receipt } from '../api';
 import { shortGraph, tail } from '../api/iri';
-import { useApp } from '../store';
+import { useApp, type Emphasis, type GraphView } from '../store';
 import { Cell } from '../components/Cell';
 
+/** One question in the chat. Live turns start with a local key; `id` is the saved view's id from the backend. */
 interface Turn {
-  id: number;
+  key: string;
+  id?: string;
   question: string;
+  askedAt: number;
   steps: { stage: string; message: string }[];
   sparql: string[];
-  triples?: { graph_id: string; nodes: GNode[]; edges: GEdge[] };
-  answer?: {
-    status: AnswerStatus;
-    text: string;
-    rows?: Record<string, unknown>[];
-    sources: Receipt[];
-    used_facts: GEdge[];
-    created_graph?: string | null;
-    reason?: string;
-    missing?: string;
-    timings?: Record<string, number>;
-  };
-  learn?: { state: 'running' | 'done' | 'failed'; created?: number; reused?: number; changes?: string[]; note?: string; graph_id?: string | null };
-  state: 'running' | 'done' | 'error' | 'cancelled';
+  triples?: { graph_id: string; nodes: GNode[]; edges: GEdge[] } | null;
+  answer?: AnswerPayload;
+  learn?: LearnResult | null;
+  /** pending: restored from the backend while it is still being answered elsewhere. */
+  state: 'running' | 'pending' | 'done' | 'error' | 'cancelled';
   error?: string;
+  restored?: boolean;
 }
 
 const STATUS_LABEL: Record<AnswerStatus, string> = {
@@ -40,85 +35,181 @@ const EXAMPLES = [
 ];
 
 let nextId = 1;
+const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
-export function ChatPane() {
+/** New nodes/edges a question added: its learning job's result, or (graph-first mode) its triples event. */
+function addedOf(t: Turn): { nodes: GNode[]; edges: GEdge[] } {
+  const nodes = new Map<string, GNode>();
+  const edges = new Map<string, GEdge>();
+  for (const n of t.triples?.nodes ?? []) nodes.set(n.id, n);
+  for (const e of t.triples?.edges ?? []) edges.set(e.id, e);
+  if (t.learn?.state === 'done') {
+    for (const n of t.learn.nodes ?? []) nodes.set(n.id, n);
+    for (const e of t.learn.edges ?? []) edges.set(e.id, e);
+  }
+  return { nodes: [...nodes.values()], edges: [...edges.values()] };
+}
+
+/** Facts the question added (learning job count; edges when the job does not say). */
+function newFactCount(t: Turn): number {
+  if (t.learn?.state === 'done' && t.learn.created) return t.learn.created;
+  return addedOf(t).edges.length;
+}
+
+const citedChunks = (sources: Receipt[]) => {
+  const seen = new Set<string>();
+  const out: { chunk: string; file?: string | null }[] = [];
+  for (const s of sources) {
+    if (s.statement || !s.chunk || seen.has(s.chunk)) continue;
+    seen.add(s.chunk);
+    out.push({ chunk: s.chunk, file: s.file });
+  }
+  return out;
+};
+
+function viewOf(t: Turn, emphasis: Emphasis | null = null): Omit<GraphView, 'at'> {
+  return {
+    key: t.key,
+    kind: 'question',
+    label: t.question,
+    used: t.answer?.used_facts ?? [],
+    chunks: citedChunks(t.answer?.sources ?? []),
+    added: addedOf(t),
+    addedLabel: 'New facts from this question',
+    emphasis,
+  };
+}
+
+/** Does the graph matter for this answer (used graph facts, or the question added facts)? */
+const graphMatters = (t: Turn) => (t.answer?.used_facts?.length ?? 0) > 0 || addedOf(t).edges.length + addedOf(t).nodes.length > 0;
+
+function fromRecord(r: QuestionRecord): Turn {
+  const state: Turn['state'] = r.answer ? 'done' : r.status === 'running' ? 'pending' : r.error ? 'error' : 'done';
+  return {
+    key: r.id,
+    id: r.id,
+    question: r.question,
+    askedAt: Date.parse(r.asked_at) || 0,
+    steps: r.steps ?? [],
+    sparql: r.sparql ?? [],
+    triples: r.triples ?? null,
+    answer: r.answer ?? undefined,
+    learn: r.learn ?? null,
+    state,
+    error: r.error ?? (r.answer || r.status === 'running' ? undefined : r.status === 'interrupted' ? 'The backend stopped before this question was answered.' : undefined),
+    restored: true,
+  };
+}
+
+export function ChatPane({ wide }: { wide: boolean }) {
   const app = useApp();
   const [turns, setTurns] = useState<Turn[]>([]);
+  const [loadingHistory, setLoadingHistory] = useState(true);
   const [input, setInput] = useState('');
   const abortRef = useRef<AbortController | null>(null);
   const logRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const latestKey = useRef<string | null>(null);
+  const turnsRef = useRef(turns);
   const running = turns.some((t) => t.state === 'running');
+
+  // The ref is the source of truth so event handlers see their own updates right away.
+  const commit = (ts: Turn[]) => {
+    turnsRef.current = ts;
+    setTurns(ts);
+  };
+  const current = (key: string) => turnsRef.current.find((t) => t.key === key);
+  const update = (key: string, f: (t: Turn) => Turn): Turn | undefined => {
+    commit(turnsRef.current.map((t) => (t.key === key ? f(t) : t)));
+    return current(key);
+  };
+
+  // Restore the chat (and each question's saved view) from the backend.
+  useEffect(() => {
+    let alive = true;
+    api
+      .questions(50)
+      .then((recs) => {
+        if (!alive) return;
+        const restored = recs.map(fromRecord);
+        const ts = turnsRef.current;
+        commit([...restored.filter((r) => !ts.some((t) => t.id === r.id)), ...ts]);
+        for (const t of restored) if (t.state === 'pending' || t.learn?.state === 'running') followRecord(t.key);
+      })
+      .catch(() => {
+        /* older backend without saved views: start empty */
+      })
+      .finally(() => alive && setLoadingHistory(false));
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     const el = logRef.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [turns]);
+  }, [turns.length, turns[turns.length - 1]?.answer, turns[turns.length - 1]?.steps.length]);
 
-  const update = (id: number, f: (t: Turn) => Turn) => setTurns((ts) => ts.map((t) => (t.id === id ? f(t) : t)));
+  /** Push a turn's (possibly grown) view to the graph pane if that turn is the one shown. */
+  const refreshView = (key: string) => {
+    const t = current(key);
+    if (t) app.updateView(key, viewOf(t));
+  };
 
   async function ask(question: string) {
     const q = question.trim();
     if (!q || running) return;
-    const id = nextId++;
-    setTurns((ts) => [...ts, { id, question: q, steps: [], sparql: [], state: 'running' }]);
+    const key = `local-${nextId++}`;
+    const askedAt = Date.now();
+    const turn: Turn = { key, question: q, askedAt, steps: [], sparql: [], state: 'running' };
+    latestKey.current = key;
+    commit([...turnsRef.current, turn]);
     setInput('');
-    app.clearHighlight();
+    // The new question's view becomes the active one; the pane opens only when the graph matters.
+    app.showView(viewOf(turn));
     const ac = new AbortController();
     abortRef.current = ac;
     let gotAnswer = false;
-    const label = `Query: ${q.length > 48 ? q.slice(0, 46) + '…' : q}`;
     const onEvent = (e: QueryEvent) => {
       switch (e.type) {
         case 'step':
-          update(id, (t) => ({ ...t, steps: [...t.steps, { stage: e.stage, message: e.message }] }));
+          update(key, (t) => ({ ...t, steps: [...t.steps, { stage: e.stage, message: e.message }] }));
           break;
         case 'sparql':
-          update(id, (t) => ({ ...t, sparql: [...t.sparql, e.query] }));
+          update(key, (t) => ({ ...t, sparql: [...t.sparql, e.query] }));
           break;
         case 'triples':
-          update(id, (t) => ({ ...t, triples: { graph_id: e.graph_id, nodes: e.nodes, edges: e.edges } }));
-          app.showAdditions(label, e.nodes ?? [], e.edges ?? []);
+          update(key, (t) => ({ ...t, triples: { graph_id: e.graph_id, nodes: e.nodes ?? [], edges: e.edges ?? [] } }));
+          refreshView(key);
           break;
-        case 'answer':
+        case 'answer': {
           gotAnswer = true;
-          update(id, (t) => ({
-            ...t,
-            answer: {
-              status: e.status,
-              text: e.text,
-              rows: e.rows,
-              sources: e.sources ?? [],
-              used_facts: e.used_facts ?? [],
-              created_graph: e.created_graph,
-              reason: e.reason,
-              missing: e.missing,
-              timings: e.timings,
-            },
-          }));
-          if (e.used_facts?.length) app.showUsed(e.used_facts, label);
-          if (e.learn_job) followLearning(id, e.learn_job, label);
+          const { type: _t, ...payload } = e;
+          void _t;
+          const answer: AnswerPayload = { ...payload, sources: payload.sources ?? [], used_facts: payload.used_facts ?? [] };
+          const t = update(key, (t) => ({ ...t, id: e.question_id ?? t.id, answer, learn: e.learn_job ? { state: 'running', job_id: e.learn_job } : t.learn }));
+          refreshView(key);
+          if (t && graphMatters(t) && latestKey.current === key) app.autoOpenPane(askedAt);
+          if (e.learn_job) followLearning(key, e.learn_job, askedAt);
           break;
+        }
         case 'error':
-          update(id, (t) => ({ ...t, state: 'error', error: e.message }));
+          update(key, (t) => ({ ...t, state: 'error', error: e.message }));
           break;
         case 'done':
-          update(id, (t) => (t.state === 'running' ? { ...t, state: 'done' } : t));
+          update(key, (t) => (t.state === 'running' ? { ...t, state: 'done' } : t));
           break;
       }
     };
     try {
       await api.query(q, onEvent, ac.signal);
-      update(id, (t) =>
-        t.state === 'running'
-          ? gotAnswer
-            ? { ...t, state: 'done' }
-            : { ...t, state: 'error', error: 'The stream ended without an answer.' }
-          : t,
+      update(key, (t) =>
+        t.state === 'running' ? (gotAnswer ? { ...t, state: 'done' } : { ...t, state: 'error', error: 'The stream ended without an answer.' }) : t,
       );
     } catch (err) {
       const aborted = (err as Error).name === 'AbortError';
-      update(id, (t) => ({ ...t, state: aborted ? 'cancelled' : 'error', error: aborted ? undefined : String((err as Error).message ?? err) }));
+      update(key, (t) => ({ ...t, state: aborted ? 'cancelled' : 'error', error: aborted ? undefined : String((err as Error).message ?? err) }));
     } finally {
       abortRef.current = null;
       app.refreshEnrichments();
@@ -128,8 +219,7 @@ export function ChatPane() {
   }
 
   /** The answer came first; the facts it used from the text are stored by a background job. */
-  async function followLearning(id: number, jobId: string, label: string) {
-    update(id, (t) => ({ ...t, learn: { state: 'running' } }));
+  async function followLearning(key: string, jobId: string, askedAt: number) {
     for (let i = 0; i < 600; i++) {
       await new Promise((r) => setTimeout(r, 1000));
       let j;
@@ -140,53 +230,105 @@ export function ChatPane() {
       }
       if (j.status === 'running') continue;
       const r = (j.result ?? {}) as Record<string, unknown>;
-      if (j.status !== 'done') {
-        update(id, (t) => ({ ...t, learn: { state: 'failed', note: j.message } }));
-        return;
-      }
-      const nodes = (r.nodes as GNode[]) ?? [];
-      const edges = (r.edges as GEdge[]) ?? [];
-      update(id, (t) => ({
-        ...t,
-        triples: nodes.length || edges.length ? { graph_id: String(r.graph_id ?? ''), nodes, edges } : t.triples,
-        learn: {
-          state: 'done',
-          created: Number(r.created ?? 0),
-          reused: Number(r.reused ?? 0),
-          changes: (r.changes as string[]) ?? [],
-          note: r.note as string | undefined,
-          graph_id: (r.graph_id as string) ?? null,
-        },
-      }));
-      if (nodes.length || edges.length) app.showAdditions(`${label} (learned)`, nodes, edges);
+      const learn: LearnResult =
+        j.status !== 'done'
+          ? { state: 'failed', job_id: jobId, note: j.message }
+          : {
+              state: 'done',
+              job_id: jobId,
+              graph_id: (r.graph_id as string) ?? null,
+              nodes: (r.nodes as GNode[]) ?? [],
+              edges: (r.edges as GEdge[]) ?? [],
+              created: Number(r.created ?? 0),
+              reused: Number(r.reused ?? 0),
+              changes: (r.changes as string[]) ?? [],
+              note: (r.note as string | undefined) ?? null,
+              pending: Boolean(r.pending),
+            };
+      update(key, (t) => ({ ...t, learn }));
+      refreshView(key);
+      if ((learn.nodes?.length ?? 0) + (learn.edges?.length ?? 0) > 0 && latestKey.current === key) app.autoOpenPane(askedAt);
       app.refreshGraph();
       app.refreshEnrichments();
       return;
     }
   }
 
-  function reshow(t: Turn) {
-    const label = `Query: ${t.question.length > 48 ? t.question.slice(0, 46) + '…' : t.question}`;
-    app.clearHighlight();
-    if (t.triples) app.showAdditions(label, t.triples.nodes, t.triples.edges);
-    if (t.answer?.used_facts.length) app.showUsed(t.answer.used_facts, label);
+  /** A restored question still running in the backend (answer or learning): poll its saved view. */
+  async function followRecord(key: string) {
+    for (let i = 0; i < 300; i++) {
+      await new Promise((r) => setTimeout(r, 2000));
+      const t = current(key);
+      if (!t?.id) return;
+      let rec: QuestionRecord;
+      try {
+        rec = await api.question(t.id);
+      } catch {
+        return;
+      }
+      const next = fromRecord(rec);
+      update(key, () => next);
+      refreshView(key);
+      if (next.state !== 'pending' && next.learn?.state !== 'running') {
+        app.refreshGraph();
+        return;
+      }
+    }
+  }
+
+  /** Show this question's one view, with an optional emphasis (a clicked source). Always opens the pane. */
+  function showTurn(t: Turn, emphasis: Emphasis | null = null) {
+    app.showView(viewOf(t, emphasis), { open: 'user' });
+  }
+
+  function openSource(t: Turn, s: Receipt) {
+    if (s.statement) {
+      const edge = (t.answer?.used_facts ?? []).find((e) => e.statement === s.statement);
+      if (edge) {
+        showTurn(t, { kind: 'fact', edge, label: s.quote });
+        app.select({ type: 'edge', edge });
+        return;
+      }
+    }
+    showTurn(t, { kind: 'chunk', chunk: s.chunk, file: s.file, label: s.path || s.file });
+    app.select({ type: 'node', iri: s.chunk });
+  }
+
+  async function clearAll() {
+    if (!window.confirm('Delete the saved chat history? Each question’s saved graph view goes with it. The graph and the facts learned from questions are kept.')) return;
+    try {
+      await api.clearQuestions();
+      commit([]);
+      app.clearHighlight();
+    } catch (e) {
+      app.notify(`Couldn't clear the history: ${(e as Error).message}`, 'error');
+    }
   }
 
   return (
-    <>
+    <div className={`chat${wide ? ' wide' : ''}`}>
       <div className="pane-header">
         <h2>Chat</h2>
+        <span className="hint hide-narrow">Each question is answered on its own (no memory of earlier ones).</span>
         <span className="spacer" />
         {turns.length > 0 && (
-          <button className="btn small ghost" onClick={() => setTurns([])} disabled={running} title="Clear this session's history">
+          <button className="btn small ghost" onClick={clearAll} disabled={running} title="Delete the saved chat history (the graph is kept)">
             Clear
+          </button>
+        )}
+        {app.pane === 'closed' && (
+          <button className="btn small" onClick={() => app.setPane('split')} title="Open the graph next to the chat">
+            Show graph ▸
           </button>
         )}
       </div>
       <div className="chat-log" ref={logRef} aria-live="polite" aria-label="Conversation">
-        {turns.length === 0 && (
+        {turns.length === 0 && !loadingHistory && (
           <div className="chat-empty">
-            <p>Ask a question about your knowledge base. Each step is shown as it runs, and what the answer adds or uses is highlighted in the graph.</p>
+            <p>
+              Ask a question about your files. Each step is shown as it runs. When the answer uses facts from the graph, or the question adds new facts,
+              the graph slides in with just those parts highlighted.
+            </p>
             <p className="sec-label">Try</p>
             <ul>
               {EXAMPLES.map((x) => (
@@ -198,7 +340,13 @@ export function ChatPane() {
           </div>
         )}
         {turns.map((t) => (
-          <TurnView key={t.id} turn={t} onReshow={() => reshow(t)} />
+          <TurnView
+            key={t.key}
+            turn={t}
+            active={app.view?.key === t.key && app.pane !== 'closed'}
+            onShow={() => showTurn(t)}
+            onSource={(s) => openSource(t, s)}
+          />
         ))}
       </div>
       <form
@@ -235,18 +383,20 @@ export function ChatPane() {
           </button>
         )}
       </form>
-    </>
+    </div>
   );
 }
 
-function TurnView({ turn: t, onReshow }: { turn: Turn; onReshow: () => void }) {
-  const app = useApp();
+function TurnView({ turn: t, active, onShow, onSource }: { turn: Turn; active: boolean; onShow: () => void; onSource: (s: Receipt) => void }) {
   const a = t.answer;
+  const used = a?.used_facts.length ?? 0;
+  const added = newFactCount(t);
+  const hasView = !!a && (used > 0 || added > 0 || (a.sources?.length ?? 0) > 0);
   return (
-    <div className="turn">
+    <div className={`turn${active ? ' active' : ''}`}>
       <div className="q-bubble">{t.question}</div>
       {t.steps.length > 0 && (
-        <details open={t.state === 'running' || !a}>
+        <details open={t.state === 'running' || (!a && !t.restored)}>
           <summary>
             {t.state === 'running' ? 'Working…' : `${t.steps.length} steps`}
             {t.triples && ` · ${t.triples.nodes.length} new nodes, ${t.triples.edges.length} new edges`}
@@ -261,6 +411,7 @@ function TurnView({ turn: t, onReshow }: { turn: Turn; onReshow: () => void }) {
         </details>
       )}
       {t.state === 'running' && t.steps.length === 0 && <div className="hint">Starting…</div>}
+      {t.state === 'pending' && <div className="hint">Still being answered by the backend…</div>}
       {a && (
         <div className={`answer ${a.status}`}>
           <div className="answer-head">
@@ -270,16 +421,16 @@ function TurnView({ turn: t, onReshow }: { turn: Turn; onReshow: () => void }) {
                 + {shortGraph(a.created_graph)}
               </span>
             )}
-            {a.used_facts.length > 0 && <span className="badge used">{a.used_facts.length} facts used</span>}
             <span className="spacer" />
-            {(t.triples || a.used_facts.length > 0) && (
-              <button className="btn small ghost" onClick={onReshow} title="Highlight this answer's additions and used facts in the graph">
+            {hasView && (
+              <button className="btn small ghost" onClick={onShow} title="Open the graph with this question's view">
                 Show in graph
               </button>
             )}
           </div>
           <div className="answer-text">{a.text}</div>
           {a.status === 'no_data' && a.reason && <div className="hint">Why: {a.reason}</div>}
+          <GraphUse turn={t} used={used} added={added} />
           {a.timings?.total != null && (
             <div className="hint" title={Object.entries(a.timings).map(([k, v]) => `${k}: ${v}s`).join(', ')}>
               Took {a.timings.total}s
@@ -293,20 +444,20 @@ function TurnView({ turn: t, onReshow }: { turn: Turn; onReshow: () => void }) {
               <p className="sec-label">Sources</p>
               <ul className="sources">
                 {a.sources.map((s, i) => (
-                  <li key={i} className="source">
-                    <div className="quote">“{s.quote}”</div>
-                    <div className="where">
-                      {s.file || '(unknown file)'} ·{' '}
-                      <button className="linkish" onClick={() => app.focusNode(s.chunk)} title={s.chunk}>
-                        {tail(s.chunk)}
-                      </button>
-                      {s.status && s.status !== 'live' && (
-                        <>
-                          {' '}
-                          <span className={`badge ${s.status}`}>{s.status === 'pending' ? 'pending review' : s.status}</span>
-                        </>
-                      )}
-                    </div>
+                  <li key={i} className={`source${s.statement ? ' fact' : ''}`}>
+                    <button className="source-btn" onClick={() => onSource(s)} title={s.statement ? 'Show this fact in the graph' : 'Show this passage in the graph'}>
+                      <div className="quote">“{s.quote}”</div>
+                      <div className="where">
+                        <span className="kind">{s.statement ? 'Graph fact' : 'Passage'}</span> · {s.path || (s.file?.startsWith('http') ? tail(s.file) : s.file) || '(unknown file)'} ·{' '}
+                        <span className="mono">{tail(s.chunk)}</span>
+                        {s.status && s.status !== 'live' && (
+                          <>
+                            {' '}
+                            <span className={`badge ${s.status}`}>{s.status === 'pending' ? 'pending review' : s.status}</span>
+                          </>
+                        )}
+                      </div>
+                    </button>
                   </li>
                 ))}
               </ul>
@@ -315,7 +466,11 @@ function TurnView({ turn: t, onReshow }: { turn: Turn; onReshow: () => void }) {
         </div>
       )}
       {t.sparql.length > 0 && (
-        <details>
+        <details
+          onToggle={(e) => {
+            if ((e.currentTarget as HTMLDetailsElement).open && a) onShow();
+          }}
+        >
           <summary>SPARQL ({t.sparql.length})</summary>
           {t.sparql.map((q, i) => (
             <pre className="code" key={i}>
@@ -333,6 +488,33 @@ function TurnView({ turn: t, onReshow }: { turn: Turn; onReshow: () => void }) {
       {t.state === 'cancelled' && <div className="hint">Stopped.</div>}
     </div>
   );
+}
+
+/** Says which kind of graph highlight applies to this answer. */
+function GraphUse({ turn: t, used, added }: { turn: Turn; used: number; added: number }) {
+  const a = t.answer!;
+  const parts: JSX.Element[] = [];
+  if (used > 0)
+    parts.push(
+      <span key="u" className="use-tag used">
+        Answer used {plural(used, 'graph fact')}
+      </span>,
+    );
+  if (added > 0)
+    parts.push(
+      <span key="n" className="use-tag new">
+        This question added {plural(added, 'new fact')}
+      </span>,
+    );
+  if (!parts.length && t.learn?.state === 'running') parts.push(<span key="l" className="hint">Learning new facts in the background…</span>);
+  if (!parts.length && a.sources.length > 0 && (a.status === 'answered' || a.status === 'partial'))
+    parts.push(
+      <span key="t" className="hint">
+        Answered from text passages only
+      </span>,
+    );
+  if (!parts.length) return null;
+  return <div className="graph-use">{parts}</div>;
 }
 
 function RowsTable({ rows }: { rows: Record<string, unknown>[] }) {
@@ -366,11 +548,10 @@ function RowsTable({ rows }: { rows: Record<string, unknown>[] }) {
   );
 }
 
-
-
-function LearnStatus({ learn }: { learn: NonNullable<Turn['learn']> }) {
-  if (learn.state === 'running') return <div className="hint">Storing new facts from the cited passages in the background…</div>;
+function LearnStatus({ learn }: { learn: LearnResult }) {
+  if (learn.state === 'running') return null; // GraphUse says it
   if (learn.state === 'failed') return <div className="hint">Storing facts failed{learn.note ? `: ${learn.note}` : ''}.</div>;
+  if (learn.state === 'interrupted') return <div className="hint">Learning did not finish{learn.note ? ` (${learn.note})` : ''}.</div>;
   const changes = learn.changes ?? [];
   if (!learn.created && !changes.length) return <div className="hint">Nothing new to store{learn.note ? ` (${learn.note})` : ''}.</div>;
   return (
@@ -378,6 +559,7 @@ function LearnStatus({ learn }: { learn: NonNullable<Turn['learn']> }) {
       <summary>
         Learned {learn.created ?? 0} new fact{learn.created === 1 ? '' : 's'}
         {learn.reused ? `, more evidence for ${learn.reused}` : ''}
+        {learn.pending ? ' (waiting for review)' : ''}
       </summary>
       <ul className="plain-list">
         {changes.slice(0, 30).map((c, i) => (
@@ -389,3 +571,4 @@ function LearnStatus({ learn }: { learn: NonNullable<Turn['learn']> }) {
     </details>
   );
 }
+

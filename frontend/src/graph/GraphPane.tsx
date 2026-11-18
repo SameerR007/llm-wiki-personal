@@ -15,123 +15,204 @@ const LAYER_LABEL: Record<ViewLayer, string> = {
   similarity: 'Similarity',
   enrichment: 'Enrichments',
 };
+const ALL_LAYERS = new Set<ViewLayer>(VIEW_LAYERS);
 const MAX_EXPAND = 150;
+const isHasChunk = (p: string) => /[#/]hasChunk$/.test(p);
+const liveish = (s: string) => s === 'live' || s === 'pending';
 
-interface Expanded {
-  nodes: Map<string, GNode>;
-  edges: Map<string, GEdge>;
+/** One "expand on click": a node and its first neighbours (both directions). Back undoes the last one. */
+interface Expansion {
+  iri: string;
+  label: string;
+  nodes: GNode[];
+  edges: GEdge[];
 }
+
+const placeholder = (id: string, e?: GEdge): GNode => ({
+  id,
+  label: tail(id),
+  kind: guessKind(id),
+  layer: (e?.layer as GNode['layer']) ?? 'enrichment',
+  status: 'live',
+  graph: e?.graph ?? '',
+});
 
 export function GraphPane({ theme }: { theme: string }) {
   const app = useApp();
-  const { layers, showStale, includeQuestions, overlay, highlight, graphVersion, selection } = app;
+  const { layers, showStale, includeQuestions, view, graphVersion, selection } = app;
   const containerRef = useRef<HTMLDivElement>(null);
   const cyRef = useRef<Core | null>(null);
   const viewEdges = useRef(new Map<string, ViewEdge>());
-  const firstLayout = useRef(true);
   const [base, setBase] = useState<GraphData>({ nodes: [], edges: [] });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [expanded, setExpanded] = useState<Expanded>(() => ({ nodes: new Map(), edges: new Map() }));
+  const [wholeGraph, setWholeGraph] = useState(false);
+  const [expansions, setExpansions] = useState<Expansion[]>([]);
+  const [fetched, setFetched] = useState<Map<string, GNode>>(() => new Map());
   const [showClasses, setShowClasses] = useState(false);
   const [expandOnClick, setExpandOnClick] = useState(true);
   const [legendOpen, setLegendOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [laying, setLaying] = useState(false);
 
+  // A different question (or Sync) starts from its own highlighted view.
+  useEffect(() => setExpansions([]), [view?.key]);
+
   // ---------------------------------------------------------- data
-  // Structure is always requested so chunks can be rolled up to their files when the
-  // structure layer is off; the viewer then hides it client-side.
+  // Structure is always requested so chunks can be rolled up to their files (whole graph) and cited
+  // chunks can be drawn with their file (highlighted view).
   const fetchLayers = useMemo(() => {
+    if (!wholeGraph) return VIEW_LAYERS;
     const l = new Set<ViewLayer>(layers);
     l.add('structure');
     return VIEW_LAYERS.filter((x) => l.has(x));
-  }, [layers]);
+  }, [layers, wholeGraph]);
+  const staleQ = wholeGraph && showStale;
+  const questionsQ = wholeGraph && includeQuestions;
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const g = await api.graph({ include_stale: showStale, include_questions: includeQuestions, layers: fetchLayers });
+      const g = await api.graph({ include_stale: staleQ, include_questions: questionsQ, layers: fetchLayers });
       setBase({ nodes: g.nodes ?? [], edges: g.edges ?? [] });
     } catch (e) {
       setError(String((e as Error).message ?? e));
     } finally {
       setLoading(false);
     }
-  }, [showStale, includeQuestions, fetchLayers]);
+  }, [staleQ, questionsQ, fetchLayers]);
 
   useEffect(() => {
     load();
   }, [load, graphVersion]);
 
-  const allNodes = useMemo(() => {
-    const m = new Map<string, GNode>();
-    for (const n of overlay.nodes.values()) m.set(n.id, n);
-    for (const n of expanded.nodes.values()) m.set(n.id, n);
-    for (const n of base.nodes) m.set(n.id, n); // backend wins for fresh status
+  /** Every node we know, for labels and kinds (the backend's copy wins for fresh status). */
+  const index = useMemo(() => {
+    const m = new Map<string, GNode>(fetched);
+    for (const x of expansions) for (const n of x.nodes) m.set(n.id, n);
+    for (const n of view?.added.nodes ?? []) m.set(n.id, n);
+    for (const n of base.nodes) m.set(n.id, n);
     return m;
-  }, [base, overlay, expanded]);
+  }, [base, view, expansions, fetched]);
+  const indexRef = useRef(index);
+  indexRef.current = index;
 
-  const allEdges = useMemo(() => {
+  const hasChunkOf = useMemo(() => {
     const m = new Map<string, GEdge>();
-    for (const e of overlay.edges.values()) m.set(e.id, e);
-    for (const e of expanded.edges.values()) m.set(e.id, e);
-    for (const e of base.edges) m.set(e.id, e);
+    for (const e of base.edges) if (isHasChunk(e.predicate)) m.set(e.target, e);
     return m;
-  }, [base, overlay, expanded]);
-  const allNodesRef = useRef(allNodes);
-  allNodesRef.current = allNodes;
+  }, [base]);
 
-  const view = useMemo(() => {
-    const forcedNodes = new Set<string>([...overlay.nodes.keys(), ...expanded.nodes.keys()]);
-    const forcedEdges = new Set<string>([...overlay.edges.keys(), ...expanded.edges.keys()]);
-    if (highlight) for (const k of highlight.used) forcedEdges.add(k);
+  /** The question's highlighted elements (+ expansions): what the default view draws. */
+  const hl = useMemo(() => {
+    const nodes = new Map<string, GNode>();
+    const edges = new Map<string, GEdge>();
+    const want = new Set<string>();
+    const cited = new Set<string>(); // chunk and file nodes of cited passages
+    const citedEdges = new Set<string>();
+    const addEdge = (e: GEdge) => {
+      edges.set(e.id, e);
+      want.add(e.source);
+      want.add(e.target);
+    };
+    if (view) {
+      for (const n of view.added.nodes) nodes.set(n.id, n);
+      for (const e of view.used) addEdge(e);
+      for (const e of view.added.edges) addEdge(e);
+      const chunks = view.chunks.map((c) => c.chunk);
+      if (view.emphasis?.kind === 'chunk') chunks.push(view.emphasis.chunk);
+      if (view.emphasis?.kind === 'fact') addEdge(view.emphasis.edge);
+      for (const c of chunks) {
+        want.add(c);
+        cited.add(c);
+        const he = hasChunkOf.get(c);
+        if (he) {
+          addEdge(he);
+          cited.add(he.source);
+          citedEdges.add(he.id);
+        }
+      }
+    }
+    for (const x of expansions) {
+      for (const n of x.nodes) if (!nodes.has(n.id)) nodes.set(n.id, n);
+      for (const e of x.edges) addEdge(e);
+    }
+    const missing: string[] = [];
+    for (const id of want) {
+      if (nodes.has(id)) continue;
+      const n = index.get(id);
+      if (!n) missing.push(id);
+      nodes.set(id, n ?? placeholder(id));
+    }
+    return { nodes, edges, cited, citedEdges, missing };
+  }, [view, expansions, index, hasChunkOf]);
+
+  // Labels for endpoints the loaded graph does not contain (e.g. value nodes, hidden items).
+  useEffect(() => {
+    const todo = hl.missing.filter((id) => !fetched.has(id)).slice(0, 40);
+    if (!todo.length || loading) return;
+    let alive = true;
+    Promise.all(
+      todo.map((id) =>
+        api
+          .node(id)
+          .then((d): GNode => ({ id, label: d.label || tail(id), kind: d.kind ?? guessKind(id), type: d.types?.[0] ? tail(d.types[0]) : undefined, layer: 'enrichment', status: d.status ?? 'live', graph: '' }))
+          .catch((): GNode => placeholder(id)),
+      ),
+    ).then((ns) => {
+      if (!alive) return;
+      setFetched((prev) => {
+        const m = new Map(prev);
+        for (const n of ns) m.set(n.id, n);
+        return m;
+      });
+    });
+    return () => {
+      alive = false;
+    };
+  }, [hl.missing, fetched, loading]);
+
+  const drawn = useMemo(() => {
+    const forcedNodes = new Set(hl.nodes.keys());
+    const forcedEdges = new Set(hl.edges.keys());
+    if (!wholeGraph) {
+      return buildView(hl.nodes, hl.edges, { layers: ALL_LAYERS, showStale: true, includeQuestions: false, showClasses: false, forcedNodes, forcedEdges });
+    }
+    const allNodes = new Map(hl.nodes);
+    for (const n of base.nodes) allNodes.set(n.id, n);
+    const allEdges = new Map(hl.edges);
+    for (const e of base.edges) allEdges.set(e.id, e);
     return buildView(allNodes, allEdges, { layers, showStale, includeQuestions, showClasses, forcedNodes, forcedEdges });
-  }, [allNodes, allEdges, layers, showStale, includeQuestions, showClasses, overlay, expanded, highlight]);
+  }, [hl, base, wholeGraph, layers, showStale, includeQuestions, showClasses]);
 
   // ---------------------------------------------------------- expansion
+  const expansionsRef = useRef(expansions);
+  expansionsRef.current = expansions;
   const expand = useCallback(
     async (iri: string, opts?: { quiet?: boolean }) => {
+      if (expansionsRef.current.some((x) => x.iri === iri)) return;
       try {
         const d = await api.node(iri);
-        const edges = [...(d.outgoing ?? []), ...(d.incoming ?? [])].filter((e) => showStale || e.status === 'live' || e.status === 'pending');
+        const edges = [...(d.outgoing ?? []), ...(d.incoming ?? [])]
+          .filter((e) => staleQ || liveish(String(e.status)))
+          .filter((e) => e.layer !== 'questions' || questionsQ)
+          .map((e) => ({ ...e, id: e.id || edgeKey(e) }));
         const limited = edges.slice(0, MAX_EXPAND);
         if (edges.length > MAX_EXPAND && !opts?.quiet) app.notify(`Showing ${MAX_EXPAND} of ${edges.length} neighbours of ${d.label}.`);
-        setExpanded((prev) => {
-          const nodes = new Map(prev.nodes);
-          const es = new Map(prev.edges);
-          const known = allNodesRef.current;
-          if (!known.has(d.iri) && !nodes.has(d.iri)) {
-            nodes.set(d.iri, {
-              id: d.iri,
-              label: d.label || tail(d.iri),
-              kind: d.kind ?? guessKind(d.iri),
-              type: d.types?.[0] ? tail(d.types[0]) : undefined,
-              layer: 'enrichment',
-              status: d.status ?? 'live',
-              graph: '',
-            });
-          } else if (!nodes.has(d.iri) && known.get(d.iri)) {
-            nodes.set(d.iri, known.get(d.iri)!);
-          }
-          for (const e of limited) {
-            es.set(e.id || edgeKey(e), { ...e, id: e.id || edgeKey(e) });
-            for (const end of [e.source, e.target]) {
-              if (known.has(end)) {
-                if (!nodes.has(end)) nodes.set(end, known.get(end)!);
-              } else if (!nodes.has(end)) {
-                nodes.set(end, { id: end, label: tail(end), kind: guessKind(end), layer: e.layer, status: 'live', graph: e.graph });
-              }
-            }
-          }
-          return { nodes, edges: es };
-        });
+        const known = indexRef.current;
+        const nodes = new Map<string, GNode>();
+        nodes.set(
+          d.iri,
+          known.get(d.iri) ?? { id: d.iri, label: d.label || tail(d.iri), kind: d.kind ?? guessKind(d.iri), type: d.types?.[0] ? tail(d.types[0]) : undefined, layer: 'enrichment', status: d.status ?? 'live', graph: '' },
+        );
+        for (const e of limited) for (const end of [e.source, e.target]) if (!nodes.has(end)) nodes.set(end, known.get(end) ?? placeholder(end, e));
+        setExpansions((prev) => (prev.some((x) => x.iri === iri) ? prev : [...prev, { iri, label: d.label || tail(iri), nodes: [...nodes.values()], edges: limited }]));
       } catch (e) {
         if (!opts?.quiet) app.notify(`Couldn't expand: ${(e as Error).message}`, 'error');
       }
     },
-    [app, showStale],
+    [app, staleQ, questionsQ],
   );
   const expandRef = useRef(expand);
   expandRef.current = expand;
@@ -174,63 +255,91 @@ export function GraphPane({ theme }: { theme: string }) {
     cyRef.current?.style(buildStyle());
   }, [theme]);
 
-  // ---------------------------------------------------------- layout
-  const runLayout = useCallback((mode: 'full' | 'incremental', newIds: string[] = []) => {
+  // ---------------------------------------------------------- centring on what matters
+  /** Fit the emphasised elements, else the highlights, else everything. */
+  const wholeGraphRef = useRef(wholeGraph);
+  wholeGraphRef.current = wholeGraph;
+  const centre = useCallback(() => {
     const cy = cyRef.current;
-    if (!cy || cy.nodes().length === 0) return;
-    const n = cy.nodes().length;
-    const commonOpts = {
-      name: 'fcose',
-      animate: n < 600,
-      animationDuration: 450,
-      nodeRepulsion: () => 5500,
-      idealEdgeLength: () => 60,
-      nodeSeparation: 60,
-      packComponents: true,
-      padding: 30,
-    };
-    if (mode === 'full') {
-      setLaying(true);
-      const l = cy.layout({
-        ...commonOpts,
-        quality: n > 900 ? 'draft' : 'default',
-        randomize: true,
-        fit: true,
-        numIter: n > 1500 ? 800 : 2500,
-      } as cytoscape.LayoutOptions);
-      l.one('layoutstop', () => setLaying(false));
-      // Let the "laying out" indicator paint before a large synchronous layout.
-      setTimeout(() => l.run(), n > 900 ? 30 : 0);
-      return;
-    }
-    // Incremental: lay out only new nodes and their neighbours, pinning the neighbours.
-    const fresh = cy.collection(newIds.map((id) => cy.getElementById(id)).filter((e) => e.nonempty()));
-    if (fresh.empty()) return;
-    const hood = fresh.closedNeighborhood().nodes();
-    const fixed = hood
-      .difference(fresh)
-      .map((x: NodeSingular) => ({ nodeId: x.id(), position: { ...x.position() } }));
-    hood
-      .layout({
-        ...commonOpts,
-        quality: 'default',
-        randomize: false,
-        fit: false,
-        animate: true,
-        fixedNodeConstraint: fixed.length ? fixed : undefined,
-        numIter: 1200,
-      } as cytoscape.LayoutOptions)
-      .run();
+    if (!cy || cy.elements().empty()) return;
+    let eles = cy.$('.emph');
+    if (eles.empty()) eles = wholeGraphRef.current ? cy.$('.new, .used, .used-end') : cy.elements();
+    if (eles.empty()) eles = cy.elements();
+    const area = eles.closedNeighborhood();
+    const box = area.boundingBox();
+    const zoom = Math.min(1.5, cy.width() / (box.w + 160), cy.height() / (box.h + 160));
+    cy.animate({ zoom, center: { eles: area } }, { duration: 400 });
   }, []);
+  const pendingCentre = useRef(false);
 
-  // ---------------------------------------------------------- sync view → cytoscape
+  // ---------------------------------------------------------- layout
+  const runLayout = useCallback(
+    (mode: 'full' | 'incremental', newIds: string[] = [], keepPositions = false) => {
+      const cy = cyRef.current;
+      if (!cy || cy.nodes().length === 0) return;
+      const n = cy.nodes().length;
+      const commonOpts = {
+        name: 'fcose',
+        animate: n < 600,
+        animationDuration: 450,
+        nodeRepulsion: () => 5500,
+        idealEdgeLength: () => (n < 12 ? 130 : n < 60 ? 90 : 60),
+        nodeSeparation: 60,
+        packComponents: true,
+        padding: 30,
+      };
+      if (mode === 'full') {
+        setLaying(true);
+        const l = cy.layout({
+          ...commonOpts,
+          quality: n > 900 ? 'draft' : 'default',
+          randomize: !keepPositions,
+          fit: true,
+          numIter: n > 1500 ? 800 : 2500,
+        } as cytoscape.LayoutOptions);
+        l.one('layoutstop', () => {
+          setLaying(false);
+          if (pendingCentre.current) {
+            pendingCentre.current = false;
+            centre();
+          }
+        });
+        setTimeout(() => {
+          // the pane may have closed (and its graph been destroyed) in the meantime
+          if (cyRef.current !== cy || cy.destroyed()) return setLaying(false);
+          l.run();
+        }, n > 900 ? 30 : 0);
+        return;
+      }
+      const fresh = cy.collection(newIds.map((id) => cy.getElementById(id)).filter((e) => e.nonempty()));
+      if (fresh.empty()) return;
+      const hood = fresh.closedNeighborhood().nodes();
+      const fixed = hood.difference(fresh).map((x: NodeSingular) => ({ nodeId: x.id(), position: { ...x.position() } }));
+      hood
+        .layout({
+          ...commonOpts,
+          quality: 'default',
+          randomize: false,
+          fit: false,
+          animate: true,
+          fixedNodeConstraint: fixed.length ? fixed : undefined,
+          numIter: 1200,
+        } as cytoscape.LayoutOptions)
+        .run();
+    },
+    [centre],
+  );
+
+  // ---------------------------------------------------------- sync drawn view → cytoscape
+  const layoutKey = wholeGraph ? 'whole' : `hl:${view?.key ?? ''}`;
+  const lastLayoutKey = useRef<string | null>(null);
   useEffect(() => {
     const cy = cyRef.current;
     if (!cy) return;
-    viewEdges.current = new Map(view.edges.map((e) => [e.id, e]));
+    viewEdges.current = new Map(drawn.edges.map((e) => [e.id, e]));
     const want = new Set<string>();
-    for (const n of view.nodes) want.add(n.id);
-    for (const e of view.edges) want.add(e.id);
+    for (const n of drawn.nodes) want.add(n.id);
+    for (const e of drawn.edges) want.add(e.id);
 
     const added: string[] = [];
     let removed = 0;
@@ -242,13 +351,13 @@ export function GraphPane({ theme }: { theme: string }) {
         }
       });
       const neighbour = new Map<string, string>();
-      for (const e of view.edges) {
+      for (const e of drawn.edges) {
         neighbour.set(e.source, e.target);
         neighbour.set(e.target, e.source);
       }
       const ext = cy.extent();
       const newDefs: ElementDefinition[] = [];
-      for (const n of view.nodes) {
+      for (const n of drawn.nodes) {
         const data = { id: n.id, label: n.label || tail(n.id), kind: n.kind, type: n.type ?? '', status: String(n.status), layer: n.layer, graph: n.graph };
         const el = cy.getElementById(n.id);
         if (el.nonempty()) {
@@ -266,7 +375,7 @@ export function GraphPane({ theme }: { theme: string }) {
       }
       cy.add(newDefs);
       const edgeDefs: ElementDefinition[] = [];
-      for (const e of view.edges) {
+      for (const e of drawn.edges) {
         const data = {
           id: e.id,
           source: e.source,
@@ -286,28 +395,36 @@ export function GraphPane({ theme }: { theme: string }) {
       cy.add(edgeDefs);
     });
 
-    const total = view.nodes.length;
-    if (firstLayout.current && total > 0) {
-      firstLayout.current = false;
+    const total = drawn.nodes.length;
+    const keyChanged = lastLayoutKey.current !== layoutKey;
+    if (total > 0 && (keyChanged || added.length > Math.max(25, total * 0.3) || removed > total * 0.5)) {
+      lastLayoutKey.current = layoutKey;
       runLayout('full');
-    } else if (added.length > Math.max(25, total * 0.3) || (removed > total * 0.5 && total > 0)) {
-      runLayout('full');
+    } else if (added.length > 0 && !wholeGraph && total < 150) {
+      // small highlighted view: re-run the whole layout from the current positions (no overlaps)
+      runLayout('full', [], true);
     } else if (added.length > 0) {
       runLayout('incremental', added);
     }
     applyHighlightRef.current();
-  }, [view, runLayout]);
+  }, [drawn, runLayout, layoutKey, wholeGraph]);
 
-  // ---------------------------------------------------------- highlight
+  // ---------------------------------------------------------- highlight classes
   const pulseTimer = useRef<number>();
+  const highlight = app.highlight;
   const applyHighlight = useCallback(() => {
     const cy = cyRef.current;
     if (!cy) return;
     cy.batch(() => {
-      cy.elements().removeClass('new used used-end pulse');
-      if (!highlight) return;
+      cy.elements().removeClass('new used used-end cited emph pulse');
+      if (!view || !highlight) return;
+      const emph = view.emphasis;
       cy.nodes().forEach((n) => {
         if (highlight.newNodes.has(n.id())) n.addClass('new');
+        if (hl.cited.has(n.id())) n.addClass('used-end');
+        if (emph?.kind === 'chunk') {
+          if (n.id() === emph.chunk || n.id() === hasChunkOf.get(emph.chunk)?.source) n.addClass('emph');
+        }
       });
       cy.edges().forEach((e) => {
         const ve = viewEdges.current.get(e.id());
@@ -319,42 +436,56 @@ export function GraphPane({ theme }: { theme: string }) {
           e.source().addClass('used-end');
           e.target().addClass('used-end');
         }
+        if (hl.citedEdges.has(e.id()) || members.some((m) => hl.citedEdges.has(m.id))) e.addClass('cited');
+        if (emph?.kind === 'fact') {
+          const k = edgeKey(emph.edge);
+          if (e.id() === emph.edge.id || members.some((m) => m.id === emph.edge.id || edgeKey(m) === k)) {
+            e.addClass('emph');
+            e.source().addClass('emph');
+            e.target().addClass('emph');
+          }
+        }
       });
     });
-  }, [highlight]);
+  }, [view, highlight, hl, hasChunkOf]);
   const applyHighlightRef = useRef(applyHighlight);
   applyHighlightRef.current = applyHighlight;
 
   useEffect(() => {
     applyHighlight();
+  }, [applyHighlight]);
+
+  // A view was (re)shown: pulse what is new, then centre on the emphasis / highlights.
+  useEffect(() => {
     const cy = cyRef.current;
-    if (!cy || !highlight) return;
-    // Pulse the new elements a few times, then leave the static accent.
+    if (!cy || !view) return;
     window.clearInterval(pulseTimer.current);
     let i = 0;
     pulseTimer.current = window.setInterval(() => {
       cy.$('.new').toggleClass('pulse', i % 2 === 0);
-      if (++i >= 8) {
+      if (++i >= 6) {
         window.clearInterval(pulseTimer.current);
         cy.$('.pulse').removeClass('pulse');
       }
     }, 420);
-    const hl = cy.$('.new, .used, .used-end');
-    if (hl.nonempty()) {
-      const t = setTimeout(() => {
-        const eles = hl.closedNeighborhood();
-        const bb = eles.boundingBox();
-        const zoom = Math.min(1.4, cy.width() / (bb.w + 140), cy.height() / (bb.h + 140));
-        cy.animate({ zoom, center: { eles } }, { duration: 450 });
-      }, 500);
-      return () => {
-        clearTimeout(t);
-        window.clearInterval(pulseTimer.current);
-      };
-    }
-    return () => window.clearInterval(pulseTimer.current);
+    pendingCentre.current = true;
+    const t = setTimeout(() => {
+      if (pendingCentre.current) {
+        pendingCentre.current = false;
+        centre();
+      }
+    }, 700);
+    return () => {
+      clearTimeout(t);
+      window.clearInterval(pulseTimer.current);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [highlight?.at]);
+  }, [view?.at]);
+
+  // Switching between the highlighted view and the whole graph re-centres on the highlights after the layout.
+  useEffect(() => {
+    pendingCentre.current = true;
+  }, [wholeGraph]);
 
   // ---------------------------------------------------------- selection sync
   useEffect(() => {
@@ -363,12 +494,13 @@ export function GraphPane({ theme }: { theme: string }) {
     cy.elements(':selected').unselect();
     if (selection?.type === 'node') cy.getElementById(selection.iri).select();
     if (selection?.type === 'edge') {
-      const id = [...viewEdges.current.values()].find((v) => v.members.some((m) => m.id === selection.edge.id))?.id;
+      const k = edgeKey(selection.edge);
+      const id = [...viewEdges.current.values()].find((v) => v.members.some((m) => m.id === selection.edge.id || edgeKey(m) === k))?.id;
       if (id) cy.getElementById(id).select();
     }
-  }, [selection, view]);
+  }, [selection, drawn]);
 
-  // Focus requests (from chat sources, inspector links, SPARQL cells).
+  // Focus requests (inspector links, SPARQL cells): add the node (and its neighbours) if it is not drawn.
   const pendingFocus = useRef<string | null>(null);
   useEffect(() => {
     const req = app.focusRequest;
@@ -389,9 +521,9 @@ export function GraphPane({ theme }: { theme: string }) {
     if (id && cy?.getElementById(id).nonempty()) {
       pendingFocus.current = null;
       cy.getElementById(id).select();
-      setTimeout(() => cy.animate({ center: { eles: cy.getElementById(id) }, zoom: Math.max(cy.zoom(), 1.2) }, { duration: 350 }), 300);
+      setTimeout(() => cy.animate({ center: { eles: cy.getElementById(id) }, zoom: Math.max(cy.zoom(), 1.2) }, { duration: 350 }), 400);
     }
-  }, [view]);
+  }, [drawn]);
 
   // ---------------------------------------------------------- toolbar actions
   const zoomBy = (f: number) => {
@@ -404,47 +536,84 @@ export function GraphPane({ theme }: { theme: string }) {
     const q = search.trim().toLowerCase();
     const cy = cyRef.current;
     if (!q || !cy) return;
-    const hit = cy.nodes().filter((n) => String(n.data('label')).toLowerCase().includes(q) || n.id().toLowerCase().endsWith(q));
-    if (hit.empty()) {
-      app.notify(`No visible node matches “${search}”.`);
+    const match = (label: string, id: string) => label.toLowerCase().includes(q) || id.toLowerCase().endsWith(q);
+    const hit = cy.nodes().filter((n) => match(String(n.data('label')), n.id()));
+    if (hit.nonempty()) {
+      const first = hit[0];
+      app.select({ type: 'node', iri: first.id() });
+      cy.animate({ fit: { eles: hit.length > 1 ? hit : first.closedNeighborhood(), padding: 80 } }, { duration: 350 });
       return;
     }
-    const first = hit[0];
-    app.select({ type: 'node', iri: first.id() });
-    cy.animate({ fit: { eles: hit.length > 1 ? hit : first.closedNeighborhood(), padding: 80 } }, { duration: 350 });
+    // Not drawn: find it in the graph and add it (with its neighbours) to the view.
+    const found = [...index.values()].find((n) => match(n.label || '', n.id));
+    if (!found) {
+      app.notify(`No node matches “${search}”.`);
+      return;
+    }
+    app.select({ type: 'node', iri: found.id });
+    pendingFocus.current = found.id;
+    expand(found.id);
   };
 
-  const hlCounts = highlight ? { nodes: highlight.newNodes.size, edges: highlight.newEdgeCount, used: highlight.usedCount } : null;
+  const emptyHighlighted = !wholeGraph && drawn.nodes.length === 0;
+  const usedCount = view?.used.length ?? 0;
+  const passageCount = view?.chunks.length ?? 0;
+  const newEdges = view?.added.edges.length ?? 0;
+  const newNodes = view?.added.nodes.length ?? 0;
+  const last = expansions[expansions.length - 1];
 
   return (
     <>
       <div className="graph-toolbar" role="toolbar" aria-label="Graph controls">
-        <div className="group" role="group" aria-label="Layers">
-          <span className="sec-label" style={{ margin: 0 }}>
-            Layers
-          </span>
-          {VIEW_LAYERS.map((l) => (
-            <button key={l} className="chip" aria-pressed={layers.has(l)} onClick={() => app.toggleLayer(l)}>
-              {LAYER_LABEL[l]}
-            </button>
-          ))}
-          <button className="chip" aria-pressed={showClasses} onClick={() => setShowClasses((v) => !v)} title="Show class nodes and rdf:type links">
-            Classes
-          </button>
-        </div>
+        <label className="toggle" title="Off: only what this question used or added. On: the whole graph with the highlights on top.">
+          <input type="checkbox" checked={wholeGraph} onChange={(e) => setWholeGraph(e.target.checked)} />
+          Show whole graph
+        </label>
+        {wholeGraph && (
+          <>
+            <span className="sep" />
+            <div className="group" role="group" aria-label="Layers">
+              <span className="sec-label" style={{ margin: 0 }}>
+                Layers
+              </span>
+              {VIEW_LAYERS.map((l) => (
+                <button key={l} className="chip" aria-pressed={layers.has(l)} onClick={() => app.toggleLayer(l)}>
+                  {LAYER_LABEL[l]}
+                </button>
+              ))}
+              <button className="chip" aria-pressed={showClasses} onClick={() => setShowClasses((v) => !v)} title="Show class nodes and rdf:type links">
+                Classes
+              </button>
+            </div>
+            <span className="sep" />
+            <label className="toggle" title="Viewer only: reveal stale, superseded, removed, orphaned and rejected items, greyed out. Chat never reads them.">
+              <input type="checkbox" checked={showStale} onChange={(e) => app.setShowStale(e.target.checked)} />
+              Show stale
+            </label>
+            <label className="toggle" title="Viewer only: show question nodes. Chat never reads the questions graph.">
+              <input type="checkbox" checked={includeQuestions} onChange={(e) => app.setIncludeQuestions(e.target.checked)} />
+              Include questions
+            </label>
+          </>
+        )}
         <span className="sep" />
-        <label className="toggle" title="Viewer only: reveal stale, superseded, removed, orphaned and rejected items, greyed out. Chat never reads them.">
-          <input type="checkbox" checked={showStale} onChange={(e) => app.setShowStale(e.target.checked)} />
-          Show stale
-        </label>
-        <label className="toggle" title="Viewer only: show question nodes. Chat never reads the questions graph.">
-          <input type="checkbox" checked={includeQuestions} onChange={(e) => app.setIncludeQuestions(e.target.checked)} />
-          Include questions
-        </label>
-        <label className="toggle" title="Clicking a node also loads its neighbours">
+        <label className="toggle" title="Clicking a node also adds its first neighbours (both directions)">
           <input type="checkbox" checked={expandOnClick} onChange={(e) => setExpandOnClick(e.target.checked)} />
           Expand on click
         </label>
+        <button
+          className="btn small"
+          onClick={() => setExpansions((x) => x.slice(0, -1))}
+          disabled={!last}
+          title={last ? `Undo the last expansion (${last.label})` : 'Nothing expanded'}
+        >
+          ← Back{expansions.length > 1 ? ` (${expansions.length})` : ''}
+        </button>
+        {expansions.length > 1 && (
+          <button className="btn small ghost" onClick={() => setExpansions([])} title="Remove all expansions">
+            Reset
+          </button>
+        )}
         <span className="spacer" />
         <form
           className="group"
@@ -459,23 +628,34 @@ export function GraphPane({ theme }: { theme: string }) {
           <input id="graph-search" type="search" placeholder="Find node…" value={search} onChange={(e) => setSearch(e.target.value)} style={{ width: 140 }} />
         </form>
       </div>
+      {view && (
+        <div className="view-strip" role="status" aria-label="Highlight legend">
+          {view.kind === 'question' && (
+            <span className={`key used${usedCount + passageCount === 0 ? ' zero' : ''}`} title="Existing facts and links the answer came from, and the passages it cited">
+              <i aria-hidden />
+              Used for this answer: {usedCount} fact{usedCount === 1 ? '' : 's'}
+              {passageCount > 0 && `, ${passageCount} passage${passageCount === 1 ? '' : 's'}`}
+            </span>
+          )}
+          <span className={`key new${newEdges + newNodes === 0 ? ' zero' : ''}`} title="Added to the graph by this question's learning step (or this Sync)">
+            <i aria-hidden />
+            {view.addedLabel}: {newEdges} fact{newEdges === 1 ? '' : 's'}/link{newEdges === 1 ? '' : 's'}
+            {newNodes > 0 && `, ${newNodes} node${newNodes === 1 ? '' : 's'}`}
+          </span>
+          {view.emphasis && (
+            <span className="key emph" title={view.emphasis.label ?? ''}>
+              <i aria-hidden />
+              {view.emphasis.kind === 'chunk' ? 'Passage' : 'Fact'}: {view.emphasis.label ? shorten(view.emphasis.label, 60) : view.emphasis.kind}
+              <button className="btn small ghost" onClick={() => app.setEmphasis(null)} aria-label="Clear the emphasis">
+                ✕
+              </button>
+            </span>
+          )}
+        </div>
+      )}
       <div className="graph-wrap">
         <div className="cy" ref={containerRef} aria-label="Knowledge graph" role="img" />
         {legendOpen && <Legend />}
-        {highlight && hlCounts && (
-          <div className="hl-banner" role="status">
-            <span>{highlight.label}</span>
-            {(hlCounts.nodes > 0 || hlCounts.edges > 0) && (
-              <span className="new-sw">
-                +{hlCounts.nodes} nodes, +{hlCounts.edges} edges
-              </span>
-            )}
-            {hlCounts.used > 0 && <span className="used-sw">{hlCounts.used} used</span>}
-            <button className="btn small ghost" onClick={app.clearHighlight} aria-label="Clear highlight">
-              ✕
-            </button>
-          </div>
-        )}
         <div className="graph-overlay tr">
           <button className="btn icon-btn" onClick={() => zoomBy(1.3)} aria-label="Zoom in" title="Zoom in">
             +
@@ -489,27 +669,19 @@ export function GraphPane({ theme }: { theme: string }) {
           <button className="btn icon-btn" onClick={() => runLayout('full')} aria-label="Re-run layout" title="Re-run layout">
             ↻
           </button>
-          <button
-            className="btn icon-btn"
-            onClick={() => setExpanded({ nodes: new Map(), edges: new Map() })}
-            aria-label="Collapse expanded neighbours"
-            title="Collapse expanded neighbours"
-            disabled={expanded.nodes.size === 0}
-          >
-            ⊖
-          </button>
           <button className="btn icon-btn" onClick={() => setLegendOpen((v) => !v)} aria-pressed={legendOpen} aria-label="Legend" title="Legend">
             ?
           </button>
         </div>
         <div className="graph-overlay bl">
           <div className="graph-status">
-            {view.nodes.length} nodes · {view.edges.length} edges
-            {view.hiddenChunks > 0 && ` · ${view.hiddenChunks} chunks rolled up into files (turn on Structure to see them)`}
+            {wholeGraph ? 'Whole graph' : 'Highlighted only'} · {drawn.nodes.length} nodes · {drawn.edges.length} edges
+            {expansions.length > 0 && ` · ${expansions.length} expanded`}
+            {wholeGraph && drawn.hiddenChunks > 0 && ` · ${drawn.hiddenChunks} chunks rolled up into files (turn on Structure to see them)`}
             {laying && ' · laying out…'}
           </div>
         </div>
-        {loading && view.nodes.length === 0 && <div className="center-msg">Loading graph…</div>}
+        {loading && drawn.nodes.length === 0 && !emptyHighlighted && <div className="center-msg">Loading graph…</div>}
         {error && (
           <div className="center-msg error" style={{ pointerEvents: 'auto', flexDirection: 'column', gap: 8 }}>
             <div>Couldn't load the graph: {error}</div>
@@ -518,11 +690,29 @@ export function GraphPane({ theme }: { theme: string }) {
             </button>
           </div>
         )}
-        {!loading && !error && view.nodes.length === 0 && <div className="center-msg">Nothing to show. Turn on a layer, or run Sync to ingest your files.</div>}
+        {!error && emptyHighlighted && (
+          <div className="center-msg" style={{ pointerEvents: 'auto', flexDirection: 'column', gap: 10 }}>
+            <div>
+              {!view
+                ? 'Ask a question, or click a source under an answer, to see the facts behind it here.'
+                : view.kind === 'question'
+                  ? 'Nothing from the graph was used or added for this question (yet).'
+                  : 'Nothing was added.'}
+            </div>
+            <button className="btn small" onClick={() => setWholeGraph(true)}>
+              Show whole graph
+            </button>
+          </div>
+        )}
+        {!loading && !error && wholeGraph && drawn.nodes.length === 0 && (
+          <div className="center-msg">Nothing to show. Turn on a layer, or run Sync to ingest your files.</div>
+        )}
       </div>
     </>
   );
 }
+
+const shorten = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
 
 function Legend() {
   const kinds: [string, string, string][] = [
@@ -560,11 +750,15 @@ function Legend() {
       </div>
       <div className="row">
         <span className="sw" style={{ border: '3px solid var(--accent)' }} />
-        New
+        New from this question
       </div>
       <div className="row">
         <span className="sw" style={{ border: '3px double var(--used)' }} />
-        Used by answer
+        Used for this answer
+      </div>
+      <div className="row">
+        <span className="sw" style={{ border: '3px solid var(--primary)', boxShadow: '0 0 0 3px var(--emph-soft)' }} />
+        Clicked source
       </div>
     </div>
   );
