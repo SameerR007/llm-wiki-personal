@@ -75,7 +75,8 @@ class QuestionHistory:
 
     # ---- writes ---------------------------------------------------------------------------------
     def create(self, question: str) -> str:
-        qid = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S") + "-" + uuid.uuid4().hex[:8]
+        # microseconds keep questions asked within the same second in the order they were asked
+        qid = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S%f") + "-" + uuid.uuid4().hex[:8]
         rec = {"id": qid, "question": question, "asked_at": _now(), "status": "running", "steps": [],
                "sparql": [], "triples": None, "answer": None, "learn": None, "cited_chunks": [], "error": None}
         with self._lock:
