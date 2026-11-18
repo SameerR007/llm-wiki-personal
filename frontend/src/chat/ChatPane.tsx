@@ -71,6 +71,7 @@ function viewOf(t: Turn, emphasis: Emphasis | null = null): Omit<GraphView, 'at'
     label: t.question,
     used: t.answer?.used_facts ?? [],
     chunks: citedChunks(t.answer?.sources ?? []),
+    why: t.answer?.status === 'no_data' ? t.answer?.why_evidence : undefined,
     added: addedOf(t),
     addedLabel: 'New facts from this question',
     emphasis,
@@ -528,7 +529,8 @@ function TurnView({ turn: t, active, onShow, onSource }: { turn: Turn; active: b
   const a = t.answer;
   const used = a?.used_facts.length ?? 0;
   const added = newFactCount(t);
-  const hasView = !!a && (used > 0 || added > 0 || (a.sources?.length ?? 0) > 0);
+  const whyCount = (a?.why_evidence?.chunks.length ?? 0) + (a?.why_evidence?.facts.length ?? 0);
+  const hasView = !!a && (used > 0 || added > 0 || (a.sources?.length ?? 0) > 0 || (a.status === 'no_data' && whyCount > 0));
   const timing = a?.timings?.total != null ? a.timings : null;
   return (
     <article className={`turn${active ? ' active' : ''}`}>

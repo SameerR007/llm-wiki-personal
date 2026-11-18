@@ -450,6 +450,19 @@ async function mockQuery(question: string, emitRaw: (e: QueryEvent) => void, sig
     return;
   }
 
+  if (q.includes('ceo')) {
+    // a "not in your files" answer whose reason is based on passages that were checked
+    await step('retrieve', 'Text side: 4 passages from 2 files.');
+    await step('answer', 'Review: the answer does not address the question (the passages name the CTO, not a CEO).');
+    emit({
+      type: 'answer', status: 'no_data', text: "Your files don't contain this information.",
+      reason: 'The passages name the CTO and the project owner, but no CEO.', rows: [], sources: [], used_facts: [],
+      why_evidence: { chunks: [{ chunk: RES + 'chunk/architecture-1', file: RES + 'file/architecture', path: 'Engineering/phoenix/architecture.md' }], facts: [] },
+    } as QueryEvent);
+    emit({ type: 'done' });
+    return;
+  }
+
   const known = ['phoenix', 'acme', 'maria', 'priya', 'atlas', 'kubernetes', 'aws', 'globex', 'tom'];
   if (!known.some((k) => q.includes(k))) {
     await step('match', 'No matching entities or classes in the graph.');

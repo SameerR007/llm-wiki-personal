@@ -307,3 +307,9 @@ plus "Deviations" and "Needs the user" sections.
       - No live files → `questions: []`, `source: "none"`, no call; the UI then says "Press Sync to index <kb_dir>".
     - UI: an older backend without these fields/endpoint still works: the folder comes from `GET /api/settings` →
       `kb_dir`, the file count from `GET /api/files`, and a 404 from `/api/suggestions` shows no starters.
+20. Basis of a "why" (2026-11-18). A `no_data` answer from the hybrid flow may carry
+    `why_evidence: {chunks:[{chunk, file, path}], facts:[Edge]}`: the passages and facts the answer step
+    cited before the review rejected the answer, i.e. what the "Why" reason is based on. It is absent when
+    nothing was cited (e.g. nothing above the relevance floor). The UI draws it as its own highlight
+    (dotted violet, "Basis of the why") and offers "Show in graph" for such answers. The graph legend lists
+    only the highlight kinds present in the current view (used, new, basis of the why, clicked source).

@@ -375,3 +375,20 @@ def test_review_of_a_fact_sees_the_whole_source_passage(make_ctx):
     ev = seen["check"]["answer"][0]["evidence"]
     assert any(e.startswith("Quote for that fact: EUR 50,000 per year") for e in ev)
     assert any(e.startswith("Passage from vendors/acme_contract.md") and "Signed by Maria Lopez" in e for e in ev)
+
+
+def test_not_found_carries_the_evidence_the_reason_is_based_on(make_ctx):
+    ctx = make_ctx({"compose_answer": cite_passage("50,000", "Acme provides cloud hosting for Project Phoenix.", QUOTE),
+                    "check_answer": review(ok=True, answers=False)}, relevance_floor=0.05)
+    run_sync(ctx)
+    ans = answer_of(events(ctx, "What does Deloitte charge us?"))
+    assert ans["status"] == "no_data"
+    why = ans["why_evidence"]
+    assert why["facts"] == [] and len(why["chunks"]) == 1
+    assert why["chunks"][0]["path"] == "vendors/acme_contract.md" and "/chunk/" in why["chunks"][0]["chunk"]
+
+
+def test_not_found_without_any_evidence_has_no_why_evidence(make_ctx):
+    ctx = make_ctx({}, relevance_floor=0.99)
+    run_sync(ctx)
+    assert "why_evidence" not in answer_of(events(ctx, "What is the capital of Mars?"))

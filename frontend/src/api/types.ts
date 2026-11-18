@@ -174,6 +174,8 @@ export interface AnswerPayload {
   text: string;
   /** Why nothing was found (status no_data). */
   reason?: string;
+  /** For a "not in your files" answer: the passages and facts the reason is based on. */
+  why_evidence?: { chunks: { chunk: string; file?: string | null; path?: string | null }[]; facts: GEdge[] };
   /** What the question asked that the files do not state (status partial). */
   missing?: string;
   /** Question shape the backend detected (fact, list, why, ...). */

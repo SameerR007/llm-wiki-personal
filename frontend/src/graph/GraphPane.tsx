@@ -111,6 +111,8 @@ export function GraphPane({ theme }: { theme: string }) {
     const want = new Set<string>();
     const cited = new Set<string>(); // chunk and file nodes of cited passages
     const citedEdges = new Set<string>();
+    const whyNodes = new Set<string>(); // chunk/file nodes a "not in your files" reason is based on
+    const whyEdges = new Set<string>();
     const addEdge = (e: GEdge) => {
       edges.set(e.id, e);
       want.add(e.source);
@@ -123,6 +125,22 @@ export function GraphPane({ theme }: { theme: string }) {
       const chunks = view.chunks.map((c) => c.chunk);
       if (view.emphasis?.kind === 'chunk') chunks.push(view.emphasis.chunk);
       if (view.emphasis?.kind === 'fact') addEdge(view.emphasis.edge);
+      for (const f of view.why?.facts ?? []) {
+        addEdge(f);
+        whyEdges.add(f.id);
+        whyNodes.add(f.source);
+        whyNodes.add(f.target);
+      }
+      for (const w of view.why?.chunks ?? []) {
+        want.add(w.chunk);
+        whyNodes.add(w.chunk);
+        const he = hasChunkOf.get(w.chunk);
+        if (he) {
+          addEdge(he);
+          whyNodes.add(he.source);
+          whyEdges.add(he.id);
+        }
+      }
       for (const c of chunks) {
         want.add(c);
         cited.add(c);
@@ -145,7 +163,7 @@ export function GraphPane({ theme }: { theme: string }) {
       if (!n) missing.push(id);
       nodes.set(id, n ?? placeholder(id));
     }
-    return { nodes, edges, cited, citedEdges, missing };
+    return { nodes, edges, cited, citedEdges, whyNodes, whyEdges, missing };
   }, [view, expansions, index, hasChunkOf]);
 
   // Labels for endpoints the loaded graph does not contain (e.g. value nodes, hidden items).
@@ -416,12 +434,13 @@ export function GraphPane({ theme }: { theme: string }) {
     const cy = cyRef.current;
     if (!cy) return;
     cy.batch(() => {
-      cy.elements().removeClass('new used used-end cited emph pulse');
+      cy.elements().removeClass('new used used-end cited why emph pulse');
       if (!view || !highlight) return;
       const emph = view.emphasis;
       cy.nodes().forEach((n) => {
         if (highlight.newNodes.has(n.id())) n.addClass('new');
         if (hl.cited.has(n.id())) n.addClass('used-end');
+        if (hl.whyNodes.has(n.id())) n.addClass('why');
         if (emph?.kind === 'chunk') {
           if (n.id() === emph.chunk || n.id() === hasChunkOf.get(emph.chunk)?.source) n.addClass('emph');
         }
@@ -437,6 +456,7 @@ export function GraphPane({ theme }: { theme: string }) {
           e.target().addClass('used-end');
         }
         if (hl.citedEdges.has(e.id()) || members.some((m) => hl.citedEdges.has(m.id))) e.addClass('cited');
+        if (hl.whyEdges.has(e.id()) || members.some((m) => hl.whyEdges.has(m.id) || hl.whyEdges.has(edgeKey(m)))) e.addClass('why');
         if (emph?.kind === 'fact') {
           const k = edgeKey(emph.edge);
           if (e.id() === emph.edge.id || members.some((m) => m.id === emph.edge.id || edgeKey(m) === k)) {
@@ -558,6 +578,9 @@ export function GraphPane({ theme }: { theme: string }) {
   const emptyHighlighted = !wholeGraph && drawn.nodes.length === 0;
   const usedCount = view?.used.length ?? 0;
   const passageCount = view?.chunks.length ?? 0;
+  const whyPassages = view?.why?.chunks.length ?? 0;
+  const whyFacts = view?.why?.facts.length ?? 0;
+  const whyCount = whyPassages + whyFacts;
   const newEdges = view?.added.edges.length ?? 0;
   const newNodes = view?.added.nodes.length ?? 0;
   const last = expansions[expansions.length - 1];
@@ -628,20 +651,32 @@ export function GraphPane({ theme }: { theme: string }) {
           <input id="graph-search" type="search" placeholder="Find node…" value={search} onChange={(e) => setSearch(e.target.value)} style={{ width: 140 }} />
         </form>
       </div>
-      {view && (
+      {view && (usedCount + passageCount > 0 || newEdges + newNodes > 0 || whyCount > 0 || view.emphasis) && (
         <div className="view-strip" role="status" aria-label="Highlight legend">
-          {view.kind === 'question' && (
-            <span className={`key used${usedCount + passageCount === 0 ? ' zero' : ''}`} title="Existing facts and links the answer came from, and the passages it cited">
+          {view.kind === 'question' && usedCount + passageCount > 0 && (
+            <span className="key used" title="Existing facts and links the answer came from, and the passages it cited">
               <i aria-hidden />
-              Used for this answer: {usedCount} fact{usedCount === 1 ? '' : 's'}
-              {passageCount > 0 && `, ${passageCount} passage${passageCount === 1 ? '' : 's'}`}
+              Used for this answer: {usedCount > 0 && `${usedCount} fact${usedCount === 1 ? '' : 's'}`}
+              {usedCount > 0 && passageCount > 0 && ', '}
+              {passageCount > 0 && `${passageCount} passage${passageCount === 1 ? '' : 's'}`}
             </span>
           )}
-          <span className={`key new${newEdges + newNodes === 0 ? ' zero' : ''}`} title="Added to the graph by this question's learning step (or this Sync)">
-            <i aria-hidden />
-            {view.addedLabel}: {newEdges} fact{newEdges === 1 ? '' : 's'}/link{newEdges === 1 ? '' : 's'}
-            {newNodes > 0 && `, ${newNodes} node${newNodes === 1 ? '' : 's'}`}
-          </span>
+          {newEdges + newNodes > 0 && (
+            <span className="key new" title="Added to the graph by this question's learning step (or this Sync)">
+              <i aria-hidden />
+              {view.addedLabel}: {newEdges > 0 && `${newEdges} fact${newEdges === 1 ? '' : 's'}/link${newEdges === 1 ? '' : 's'}`}
+              {newEdges > 0 && newNodes > 0 && ', '}
+              {newNodes > 0 && `${newNodes} node${newNodes === 1 ? '' : 's'}`}
+            </span>
+          )}
+          {whyCount > 0 && (
+            <span className="key why" title="The passages and facts that were checked and found not to answer the question: what the 'Why' is based on">
+              <i aria-hidden />
+              Basis of the “why”: {whyPassages > 0 && `${whyPassages} passage${whyPassages === 1 ? '' : 's'}`}
+              {whyPassages > 0 && whyFacts > 0 && ', '}
+              {whyFacts > 0 && `${whyFacts} fact${whyFacts === 1 ? '' : 's'}`}
+            </span>
+          )}
           {view.emphasis && (
             <span className="key emph" title={view.emphasis.label ?? ''}>
               <i aria-hidden />
@@ -755,6 +790,10 @@ function Legend() {
       <div className="row">
         <span className="sw" style={{ border: '3px double var(--used)' }} />
         Used for this answer
+      </div>
+      <div className="row">
+        <span className="sw" style={{ border: '3px dotted var(--why)' }} />
+        Basis of a “why” (not in your files)
       </div>
       <div className="row">
         <span className="sw" style={{ border: '3px solid var(--primary)', boxShadow: '0 0 0 3px var(--emph-soft)' }} />

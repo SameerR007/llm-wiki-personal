@@ -272,6 +272,7 @@ class HybridAgent(QueryAgent):
             sp.update(output={"status": out["status"], "sentences": len(out["sentences"]), "kept": len(kept),
                               "dropped_without_evidence": dropped, "cited_facts": cited_facts,
                               "cited_passages": cited_chunks, "missing": out["missing"], "reason": out["reason"]})
+        considered = list(kept)  # what the answer step cited, before the review: the basis of a "why not"
         if dropped:
             yield step("answer", f"Dropped {len(dropped)} claim(s) that cite no evidence: "
                                  + " | ".join(d[:90] for d in dropped[:3]))
@@ -312,7 +313,11 @@ class HybridAgent(QueryAgent):
             reason = review_why or out["reason"] or out["missing"] or ("no sentence passed the review" if not kept else "")
             set_outcome(self.store, q_iri, "no_data")
             yield step("answer", f"Not in your files ({self.timings['compose']:.1f}s)")
-            yield self._finish(not_found(reason or "the evidence found does not answer the question"), t0)
+            ans = not_found(reason or "the evidence found does not answer the question")
+            why = self._why_evidence(considered, f_ids, c_ids)
+            if why["chunks"] or why["facts"]:
+                ans["why_evidence"] = why
+            yield self._finish(ans, t0)
             return
 
         for k in kept:
@@ -417,6 +422,24 @@ class HybridAgent(QueryAgent):
                 if e["id"] in c_ids and e["id"] not in cited_c:
                     cited_c.append(e["id"])
         return kept, dropped, cited_f, cited_c
+
+    def _why_evidence(self, considered, f_ids, c_ids) -> dict:
+        """Passages and facts the answer step cited before the review rejected it: what a "not in your
+        files" reason is based on. Shown in the graph as its own highlight; never stored as facts."""
+        chunks, facts, seen = [], [], set()
+        vb = ViewBuilder(self.store)
+        for k in considered:
+            for e in k["evidence"]:
+                i = e["id"]
+                if i in seen:
+                    continue
+                seen.add(i)
+                if i in c_ids:
+                    c = c_ids[i]
+                    chunks.append({"chunk": c["iri"], "file": c["file"], "path": self._path(c["file"])})
+                elif i in f_ids:
+                    facts.append(vb.fact_edge(f_ids[i]))
+        return {"chunks": chunks, "facts": facts}
 
     def _sources(self, kept, f_ids, c_ids) -> list[dict]:
         out, seen = [], set()

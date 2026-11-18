@@ -22,6 +22,7 @@ export function buildStyle(): cytoscape.StylesheetStyle[] {
   const edgeEnrich = css('--g-edge-enrich', '#555');
   const accent = css('--accent', '#e8590c');
   const used = css('--used', '#1c7ed6');
+  const why = css('--why', '#8a4fd0');
   const hidden = css('--g-hidden', '#bbb');
   const primary = css('--primary', '#2f5fd0');
 
@@ -137,6 +138,9 @@ export function buildStyle(): cytoscape.StylesheetStyle[] {
     { selector: 'edge.used', style: { 'line-color': used, 'target-arrow-color': used, width: 3, opacity: 1, 'z-index': 21, label: 'data(label)' } },
     { selector: 'node.pulse', style: { 'border-width': 7, 'overlay-color': accent, 'overlay-opacity': 0.18, 'overlay-padding': 6 } },
     { selector: 'edge.pulse', style: { width: 5, 'overlay-color': accent, 'overlay-opacity': 0.15, 'overlay-padding': 3 } },
+    // What a "not in your files" reason is based on (checked, found not to answer).
+    { selector: 'node.why', style: { 'border-width': 3, 'border-color': why, 'border-style': 'dotted', 'z-index': 17 } },
+    { selector: 'edge.why', style: { 'line-color': why, 'target-arrow-color': why, width: 2, 'line-style': 'dotted', opacity: 1, 'z-index': 17 } },
     { selector: 'edge.cited', style: { 'line-color': used, 'target-arrow-color': used, width: 2, 'line-style': 'dashed', opacity: 1, 'z-index': 18 } },
     // The source the user clicked: emphasised on top of its question's highlights.
     { selector: 'node.emph', style: { 'border-width': 4, 'border-color': primary, 'border-style': 'solid', 'overlay-color': primary, 'overlay-opacity': 0.16, 'overlay-padding': 8, 'z-index': 40, 'font-weight': 700 } },

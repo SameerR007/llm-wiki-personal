@@ -24,6 +24,8 @@ export interface GraphView {
   used: GEdge[];
   /** Cited text passages (chunk nodes; their file nodes are drawn with them). */
   chunks: { chunk: string; file?: string | null }[];
+  /** For a "not in your files" answer: the passages and facts its reason is based on. */
+  why?: { chunks: { chunk: string; file?: string | null }[]; facts: GEdge[] };
   /** Nodes/edges this question's learning job (or the Sync / enrichment) added. */
   added: { nodes: GNode[]; edges: GEdge[] };
   /** Legend text for `added`, e.g. "New facts from this question". */

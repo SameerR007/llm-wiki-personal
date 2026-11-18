@@ -23,6 +23,7 @@
   --accent: #d45a0f; /* new facts */
   --accent-soft: #fcefe4;
   --used: #2b62d0; /* facts an answer used */
+  --why: #8a4fd0; /* what a "not in your files" reason is based on */
   --used-soft: #e9effb;
   --ok: #2a7a49;
   --ok-soft: #e4f2e9;
@@ -103,6 +104,8 @@
     --accent: #ff9a55;
     --accent-soft: #3a2517;
     --used: #78a6ff;
+  --why: #b892ff;
+    --why: #b892ff;
     --used-soft: #1a2640;
     --ok: #66c88b;
     --ok-soft: #17301f;
@@ -1762,6 +1765,13 @@ table.grid tr:last-child td {
 }
 .view-strip .key.new i {
   border: 3px solid var(--accent);
+}
+.view-strip .key.why {
+  color: var(--why);
+  font-weight: 600;
+}
+.view-strip .key.why i {
+  border: 3px dotted var(--why);
 }
 .view-strip .key.zero {
   color: var(--muted);
