@@ -1,6 +1,6 @@
 # Knowledge Graph v1: what was built, and the base for v2
 
-Status as of 2026-11-18. Version 1 is complete and works end to end with the real model
+Status as of 2026-11-18 (updated after the UI redesign). Version 1 is complete and works end to end with the real model
 (`gpt-5.6-luna`, `text-embedding-3-large`). It is ready for a personal pilot on a real folder, not
 yet for other people to rely on (see [Before production](#before-production)).
 
@@ -35,7 +35,7 @@ can be accepted or rejected. Files stay in your folder; nothing is uploaded.
 | Query flow ("graph first, embeddings last") | **Replaced** by the hybrid flow | See [§3.1](#31-answering-hybrid-instead-of-graph-first). The v1 flow is still available as `QUERY_MODE=graph_first`. |
 | Worked example | Covered | The sample folder reproduces it (Acme, Phoenix, the 50,000 vs 48,000 conflict). |
 | Swappable interfaces | **As specified** | Source, Parser, LLMProvider, EmbeddingProvider, VectorStore, GraphStore; offline mode for keyless demos and tests. |
-| Web UI (chat, graph, inspector, top bar, toggles) | **Reworked: chat first** | The spec's three panes became a chat-first screen; the graph slides in only when an answer used or added facts. See [§3.7](#37-chat-first-ui-and-saved-question-views-2026-11-18). Plus "Partly stated", timings, learning status, Sync change report. |
+| Web UI (chat, graph, inspector, top bar, toggles) | **Reworked: chat first** | The spec's three panes became a chat-first screen; the graph slides in only when an answer used or added facts. See [§3.7](#37-chat-first-ui-and-saved-question-views-2026-11-18) and [§3.8](#38-redesigned-chat-screen-and-suggested-questions-2026-11-18). Plus "Partly stated", timings, learning status, Sync change report. |
 | Backfill and class refinement | **Not built** (phase 2) | |
 | Checker LLM | **Not built** (phase 2) | Its *ontology cleanup* role is partly covered by the resolution checks in [§3.4](#34-reuse-instead-of-duplicates). |
 | Scaling path | **Not built** | Still the embedded start: Oxigraph + local NumPy vectors, in-process jobs. |
@@ -137,8 +137,27 @@ lazy (2026-11-16).
   `GET /api/questions/{id}`). **Answering never reads them: no conversation memory** (your decision;
   every question is answered on its own). **Clear** deletes all saved questions and views; the graph
   and learned facts stay.
+- A **"not in your files"** answer keeps the passages and facts the review checked before rejecting it;
+  the graph shows them as a third highlight, **"Basis of the why"** (dotted violet), so you can see what
+  the reason is based on. They are only shown, never stored as facts.
+- The legend under the graph lists **only the highlight kinds present** in that question's view (used,
+  new, basis of the why, clicked source).
+- A **Graph** button in the top bar (and "Show graph" on the start screen) opens or closes the graph
+  panel at any time; with no question selected it offers "Show whole graph".
 
-### 3.8 Optional tracing with self-hosted Langfuse (2026-11-17)
+### 3.8 Redesigned chat screen and suggested questions (2026-11-18)
+
+- Larger type (15–16 px), calm light and dark themes, one accent colour; questions as bubbles, answers
+  as cards with their status, graph-use tags and source cards (folder, file, quote); steps, SPARQL and
+  timings folded away. The input box sits under the conversation with Send/Stop inside it.
+- The top bar and start screen show the **real knowledge folder** (full path on hover), the number of
+  files and the last Sync time.
+- **Suggested questions come from your files**, not hard-coded: after a Sync that changed files, one
+  light LLM call writes about 4 questions from file summaries and the most-mentioned names, in the
+  files' language, cached in `DATA_DIR/suggestions.json`. With no files indexed, the start screen asks
+  you to Sync. The start screen stays readable in short windows.
+
+### 3.9 Optional tracing with self-hosted Langfuse (2026-11-17)
 
 Off unless configured. When on, every question and Sync is one trace (understand, graph side, text
 side, compose, review, background learning; Sync per file, similarity, tables, re-checks) and every
@@ -162,8 +181,8 @@ files cannot answer. Runner: `cd backend && .venv/bin/python eval/run_eval.py --
 | **Hybrid, final, warm** (graph has learned) | **36 / 37** (1 partial) | **14.1 s** | 54 s |
 
 Answers citing graph facts rise from 8 (cold) to 16 (warm), so learning is working. Backend tests:
-**99 passing** (`cd backend && .venv/bin/python -m pytest -q tests`). The 37-question scores above were
-measured before tracing and the chat-first UI, which do not change how answers are made.
+**106 passing** (`cd backend && .venv/bin/python -m pytest -q tests`). The 37-question scores above were
+measured before tracing, the chat-first UI and the redesign, which do not change how answers are made.
 
 ## 5. Smaller deviations (storage level)
 
@@ -235,6 +254,7 @@ Open decisions for v2:
 | `backend/app/agent/extraction.py` | Retrieval, extraction, entity/property/class resolution, quote checks for stored facts |
 | `backend/app/graph/schema_map.py` | Class-level schema map |
 | `backend/app/history.py` | Saved questions and their graph views (never read when answering) |
+| `backend/app/suggestions.py` | Suggested questions generated from the indexed files, cached per Sync |
 | `backend/app/tracing.py`, `observability/` | Optional Langfuse tracing and the self-hosted Langfuse setup |
 | `backend/app/ingest/sync.py` | Sync, preview, spreadsheet rows, change report |
 | `backend/app/llm/tasks.py` | Every prompt |

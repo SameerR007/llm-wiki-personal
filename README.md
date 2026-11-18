@@ -59,6 +59,9 @@ Design: [`docs/spec-v1.md`](docs/spec-v1.md) · What v1 built and why it differs
   **New facts from this question** (orange). "Show whole graph" shows everything with the highlights on top.
 - Click any source under an answer to see it in the graph (a passage with its file, or a fact with
   its quote). Expand a node's neighbours on click and go back. Split, maximise or close the graph pane.
+- A **Graph** button in the top bar opens or closes the graph panel at any time. For a "not in your
+  files" answer, **Show in graph** shows what the reason is based on (**Basis of the why**). The legend
+  lists only the highlight kinds actually in the view.
 - Every question's view is saved in the backend, so the chat history and each question's graph view
   survive a reload. Each question is still answered on its own (no conversation memory).
 
