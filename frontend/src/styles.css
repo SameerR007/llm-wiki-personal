@@ -2218,3 +2218,22 @@ details > summary {
 .use-tag svg {
   flex: none;
 }
+
+/* ---- short windows (laptops, browser zoom, split screens): keep the starters above the fold */
+@media (max-height: 820px) {
+  .welcome { padding: 20px 0 12px; }
+  .welcome-mark { margin-bottom: 14px; }
+  .welcome-mark svg, .welcome-mark img { width: 40px; height: 40px; }
+  .welcome-title { font-size: clamp(26px, 3.4vw, 32px); margin-bottom: 8px; }
+  .welcome-lede { font-size: 15px; margin-bottom: 18px; }
+  .welcome-sub { margin: 20px 0 10px; }
+  .suggestion { padding: 10px 12px 10px 14px; }
+}
+@media (max-height: 640px) {
+  .welcome { padding: 8px 0 4px; }
+  .welcome-mark { display: none; }
+  .welcome-lede { display: none; }
+  .welcome-title { font-size: 24px; margin-bottom: 14px; }
+  .welcome-sub { margin: 14px 0 8px; }
+  .kb-card { padding: 10px 14px 10px 10px; }
+}
