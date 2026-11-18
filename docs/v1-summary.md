@@ -1,6 +1,6 @@
 # Knowledge Graph v1: what was built, and the base for v2
 
-Status as of 2026-11-17. Version 1 is complete and works end to end with the real model
+Status as of 2026-11-18. Version 1 is complete and works end to end with the real model
 (`gpt-5.6-luna`, `text-embedding-3-large`). It is ready for a personal pilot on a real folder, not
 yet for other people to rely on (see [Before production](#before-production)).
 
@@ -35,7 +35,7 @@ can be accepted or rejected. Files stay in your folder; nothing is uploaded.
 | Query flow ("graph first, embeddings last") | **Replaced** by the hybrid flow | See [§3.1](#31-answering-hybrid-instead-of-graph-first). The v1 flow is still available as `QUERY_MODE=graph_first`. |
 | Worked example | Covered | The sample folder reproduces it (Acme, Phoenix, the 50,000 vs 48,000 conflict). |
 | Swappable interfaces | **As specified** | Source, Parser, LLMProvider, EmbeddingProvider, VectorStore, GraphStore; offline mode for keyless demos and tests. |
-| Web UI (chat, graph, inspector, top bar, toggles) | **As specified, plus additions** | Answer status "Partly stated", timings, background-learning status, Sync change report. |
+| Web UI (chat, graph, inspector, top bar, toggles) | **Reworked: chat first** | The spec's three panes became a chat-first screen; the graph slides in only when an answer used or added facts. See [§3.7](#37-chat-first-ui-and-saved-question-views-2026-11-18). Plus "Partly stated", timings, learning status, Sync change report. |
 | Backfill and class refinement | **Not built** (phase 2) | |
 | Checker LLM | **Not built** (phase 2) | Its *ontology cleanup* role is partly covered by the resolution checks in [§3.4](#34-reuse-instead-of-duplicates). |
 | Scaling path | **Not built** | Still the embedded start: Oxigraph + local NumPy vectors, in-process jobs. |
@@ -124,6 +124,28 @@ lazy (2026-11-16).
 | `QUERY_MODE` | (none) | `hybrid` | `graph_first` keeps the spec's flow for comparison |
 | LLM timeouts | (none) | 15 s light steps, 60 s answer steps, 1 retry | A hung call once took 192 s |
 
+### 3.7 Chat-first UI and saved question views (2026-11-18)
+
+- The chat fills the window. The graph pane (with the inspector) is hidden and **slides in only when
+  an answer used graph facts or its question added new facts**; text-only answers leave it closed.
+- It shows **only that question's highlights**: "Used for this answer" (blue) vs "New facts from this
+  question" (orange). "Show whole graph" (off by default) brings back the layer buttons, Show stale and
+  Include questions. Expand on click adds a node's neighbours; Back undoes. Close, split or maximise.
+- Clicking a source, the SPARQL or "Show in graph" on **any** question, also earlier ones and after a
+  reload, opens that question's single saved view with the clicked item emphasised.
+- Each question's answer and view are saved under `DATA_DIR/questions/` (`GET /api/questions`,
+  `GET /api/questions/{id}`). **Answering never reads them: no conversation memory** (your decision;
+  every question is answered on its own). **Clear** deletes all saved questions and views; the graph
+  and learned facts stay.
+
+### 3.8 Optional tracing with self-hosted Langfuse (2026-11-17)
+
+Off unless configured. When on, every question and Sync is one trace (understand, graph side, text
+side, compose, review, background learning; Sync per file, similarity, tables, re-checks) and every
+LLM and embedding call records model, effort, duration, tokens and cost. Langfuse runs locally in Docker
+(`observability/`), so prompts and file text stay on this machine. `APP_ENV` tags traces as preprod or
+prod.
+
 ## 4. How well it works
 
 Test set: `backend/eval/questions.json`, 37 questions about the 7 sample files with expected
@@ -140,7 +162,8 @@ files cannot answer. Runner: `cd backend && .venv/bin/python eval/run_eval.py --
 | **Hybrid, final, warm** (graph has learned) | **36 / 37** (1 partial) | **14.1 s** | 54 s |
 
 Answers citing graph facts rise from 8 (cold) to 16 (warm), so learning is working. Backend tests:
-**83 passing** (`cd backend && .venv/bin/python -m pytest -q tests`).
+**99 passing** (`cd backend && .venv/bin/python -m pytest -q tests`). The 37-question scores above were
+measured before tracing and the chat-first UI, which do not change how answers are made.
 
 ## 5. Smaller deviations (storage level)
 
@@ -167,12 +190,13 @@ From the build logs; none changes behaviour you would notice.
 
 | Priority | Step |
 | --- | --- |
-| Must | Put the project under git and commit v1. |
+| Done | Under git: private repo `SameerR007/llm-wiki-personal`, branch `preprod`, tag `v1.0.0`; `main` (prod) is created when pre-prod is approved. |
 | Must | Run on a real folder (a few hundred files) with 30–50 real questions and expected answers, cold and warm; fix what breaks. |
 | Must | Measure time and cost per question and per Sync on that folder. |
 | Must, if shared | Login; keep it on localhost or behind a proxy; hide the raw SPARQL console from normal users; approve sending file text to the model provider. |
 | Should | Run the test 3 times to measure answer stability; fix the March 2026 miss. |
 | Should | Keep job state on disk (a restart loses running Syncs and learning); automatic graph backups. |
+| Done | Tracing to see how every question and Sync runs (optional, self-hosted Langfuse). |
 
 ## 8. Base for v2
 
@@ -187,8 +211,8 @@ separate track (you said it is a different thing), listed last for completeness.
    triple store; a persistent job queue.
 4. **Ingest**: OCR and vision for scanned PDFs and images; better PDF heading detection; incremental
    handling of very large files.
-5. **UX**: per-step timing view, an "explain this answer" view (which facts, which passages, which
-   route), Sync change report with links into the graph.
+5. **UX**: an "explain this answer" view (which facts, which passages, which route), Sync change report
+   with links into the graph. (Chat-first screen, saved per-question views and timings are done in v1.)
 6. **Spec phase 2 (separate track)**: checker LLM (synonym/duplicate merging, fact checking,
    promotion, retirement), backfill and class refinement, connectors (Jira, GitHub), access control
    per source.
@@ -210,10 +234,13 @@ Open decisions for v2:
 | `backend/app/agent/query.py` | Graph-first flow (v1 spec) and shared helpers |
 | `backend/app/agent/extraction.py` | Retrieval, extraction, entity/property/class resolution, quote checks for stored facts |
 | `backend/app/graph/schema_map.py` | Class-level schema map |
+| `backend/app/history.py` | Saved questions and their graph views (never read when answering) |
+| `backend/app/tracing.py`, `observability/` | Optional Langfuse tracing and the self-hosted Langfuse setup |
 | `backend/app/ingest/sync.py` | Sync, preview, spreadsheet rows, change report |
 | `backend/app/llm/tasks.py` | Every prompt |
 | `backend/eval/` | Question set, runner, live status |
-| `frontend/src/` | React UI (chat, graph, inspector, top bar) |
+| `frontend/src/` | React UI: chat-first screen, graph pane with saved views, inspector, top bar |
+| `README.md` | Setup, run, configuration, environments (pre-prod / prod), tracing, testing |
 | `knowledge_base/` | The 7 sample files |
 | `data/` | Current graph and vectors (from the final test run) |
 | `data-before-hybrid/`, `data-hybrid-first-try/`, `data-eval-*` | Earlier graphs kept from test runs; safe to delete when no longer needed |

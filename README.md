@@ -293,6 +293,7 @@ backend/
   app/api/         REST + SSE routes
   eval/            questions.json, run_eval.py, status.py
   app/tracing.py   optional Langfuse tracing (no-op when off)
+  app/history.py   saved questions and their graph views (never read when answering)
   tests/           unit tests (offline)
 frontend/src/      chat, graph (Cytoscape), inspector, top bar
 knowledge_base/    7 sample files (a fictional company, Helios Analytics)
