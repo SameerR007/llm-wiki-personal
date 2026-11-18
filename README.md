@@ -180,21 +180,25 @@ also be changed in the app under Settings, without a restart.
 | `QUERY_MODE` *(live)* | `hybrid` | `hybrid` (v1 default) or `graph_first` (the original spec flow) |
 | `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_HOST`, `APP_ENV` | empty | Optional tracing, see [Tracing](#tracing-optional-self-hosted-langfuse). Off while any of the first three is empty |
 
-## Environments: pre-prod and prod
+## Environments: dev, pre-prod and prod
 
-One repository, two branches, two separate running setups.
+One repository, three branches, three separate running setups.
 
-| | Branch | Who uses it | Suggested ports |
-| --- | --- | --- | --- |
-| **Pre-prod** | `preprod` | You, for testing changes | backend 8001, UI 5174 |
-| **Prod** | `main` | Pilot users | backend 8000, UI 5173 |
+| | Branch | What it is for | Who uses it | Suggested ports |
+| --- | --- | --- | --- | --- |
+| **Dev** | `dev` | Trying things out; may be unstable | You, while building | backend 8002, UI 5175 |
+| **Pre-prod** | `preprod` | A version to try before release | Your testers and colleagues | backend 8001, UI 5174 |
+| **Prod** | `main` | What customers get | Customers | backend 8000, UI 5173 |
 
-- Changes go to `preprod` first. When they are approved, `preprod` is merged into `main` and
-  tagged (`v1.0.0`, `v1.1.0`, …); prod is updated to that tag. Rolling back = checking out the
-  previous tag.
-- Each environment needs its **own** checkout (or folder), `backend/.env`, `DATA_DIR` and,
-  ideally, its own API key, so pre-prod experiments never touch the pilot users' graph.
-- The UI's port and backend address come from `FRONTEND_PORT` and `BACKEND_URL`:
+- **All work starts on `dev`.** When something is ready for others to try, `dev` is merged into
+  `preprod`. When pre-prod is approved, `preprod` is merged into `main` and tagged (`v1.0.0`,
+  `v1.1.0`, …); prod is updated to that tag. Changes only move forward: dev → preprod → main.
+- Rolling back prod = checking out the previous tag.
+- Each environment needs its **own** checkout (or folder), `backend/.env`, `DATA_DIR` and, ideally,
+  its own API key, so experiments on dev never touch your testers' or customers' graph. Set
+  `APP_ENV=dev`, `preprod` or `prod` so traces are tagged by environment.
+- The UI's port and backend address come from `FRONTEND_PORT` and `BACKEND_URL`. Pre-prod, for
+  example:
 
 ```bash
 cd backend && .venv/bin/uvicorn app.main:app --port 8001

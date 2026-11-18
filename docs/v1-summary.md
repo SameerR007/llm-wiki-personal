@@ -162,7 +162,7 @@ lazy (2026-11-16).
 Off unless configured. When on, every question and Sync is one trace (understand, graph side, text
 side, compose, review, background learning; Sync per file, similarity, tables, re-checks) and every
 LLM and embedding call records model, effort, duration, tokens and cost. Langfuse runs locally in Docker
-(`observability/`), so prompts and file text stay on this machine. `APP_ENV` tags traces as preprod or
+(`observability/`), so prompts and file text stay on this machine. `APP_ENV` tags traces as dev, preprod or
 prod.
 
 ## 4. How well it works
@@ -209,7 +209,7 @@ From the build logs; none changes behaviour you would notice.
 
 | Priority | Step |
 | --- | --- |
-| Done | Under git: private repo `SameerR007/llm-wiki-personal`, branch `preprod`, tag `v1.0.0`; `main` (prod) is created when pre-prod is approved. |
+| Done | Under git: private repo `SameerR007/llm-wiki-personal` with three branches: `dev` (trying things), `preprod` (for testers), `main` (for customers, created when pre-prod is approved); tag `v1.0.0`. |
 | Must | Run on a real folder (a few hundred files) with 30–50 real questions and expected answers, cold and warm; fix what breaks. |
 | Must | Measure time and cost per question and per Sync on that folder. |
 | Must, if shared | Login; keep it on localhost or behind a proxy; hide the raw SPARQL console from normal users; approve sending file text to the model provider. |
@@ -260,7 +260,7 @@ Open decisions for v2:
 | `backend/app/llm/tasks.py` | Every prompt |
 | `backend/eval/` | Question set, runner, live status |
 | `frontend/src/` | React UI: chat-first screen, graph pane with saved views, inspector, top bar |
-| `README.md` | Setup, run, configuration, environments (pre-prod / prod), tracing, testing |
+| `README.md` | Setup, run, configuration, environments (dev / pre-prod / prod), tracing, testing |
 | `knowledge_base/` | The 7 sample files |
 | `data/` | Current graph and vectors (from the final test run) |
 | `data-before-hybrid/`, `data-hybrid-first-try/`, `data-eval-*` | Earlier graphs kept from test runs; safe to delete when no longer needed |
