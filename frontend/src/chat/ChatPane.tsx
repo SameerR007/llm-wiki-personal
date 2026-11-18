@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { api, type AnswerPayload, type AnswerStatus, type GEdge, type GNode, type LearnResult, type QueryEvent, type QuestionRecord, type Receipt } from '../api';
-import { shortGraph, tail } from '../api/iri';
+import { tail } from '../api/iri';
+import { IconArrow, IconBroom, IconChevron, IconFile, IconFolder, IconGraph, IconLogo, IconNode, IconSend, IconStop, IconSync } from '../components/icons';
+import { middlePath, splitPath, timeAgo } from '../format';
 import { useApp, type Emphasis, type GraphView } from '../store';
 import { Cell } from '../components/Cell';
 
@@ -28,11 +30,6 @@ const STATUS_LABEL: Record<AnswerStatus, string> = {
   failed: "Couldn't answer",
 };
 
-const EXAMPLES = [
-  'Who provides cloud hosting for Project Phoenix, and what does it cost?',
-  'Which contracts did Maria Lopez sign?',
-  'What does Deloitte charge us?',
-];
 
 let nextId = 1;
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
@@ -305,85 +302,225 @@ export function ChatPane({ wide }: { wide: boolean }) {
     }
   }
 
+  // Auto-grow the composer between 1 and 6 lines.
+  useLayoutEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const max = parseFloat(getComputedStyle(el).lineHeight || '24') * 6 + 4;
+    el.style.height = `${Math.min(el.scrollHeight, max)}px`;
+    el.style.overflowY = el.scrollHeight > max ? 'auto' : 'hidden';
+  }, [input]);
+
+  const empty = turns.length === 0 && !loadingHistory;
+
   return (
     <div className={`chat${wide ? ' wide' : ''}`}>
-      <div className="pane-header">
-        <h2>Chat</h2>
-        <span className="hint hide-narrow">Each question is answered on its own (no memory of earlier ones).</span>
-        <span className="spacer" />
-        {turns.length > 0 && (
-          <button className="btn small ghost" onClick={clearAll} disabled={running} title="Delete the saved chat history (the graph is kept)">
-            Clear
-          </button>
-        )}
-        {app.pane === 'closed' && (
-          <button className="btn small" onClick={() => app.setPane('split')} title="Open the graph next to the chat">
-            Show graph ▸
-          </button>
-        )}
-      </div>
-      <div className="chat-log" ref={logRef} aria-live="polite" aria-label="Conversation">
-        {turns.length === 0 && !loadingHistory && (
-          <div className="chat-empty">
-            <p>
-              Ask a question about your files. Each step is shown as it runs. When the answer uses facts from the graph, or the question adds new facts,
-              the graph slides in with just those parts highlighted.
-            </p>
-            <p className="sec-label">Try</p>
-            <ul>
-              {EXAMPLES.map((x) => (
-                <li key={x}>
-                  <button onClick={() => ask(x)}>{x}</button>
-                </li>
-              ))}
-            </ul>
+      <div className="chat-scroll" ref={logRef}>
+        {(turns.length > 0 || app.pane === 'closed') && (
+          <div className="chat-toolbar">
+            <span className="spacer" />
+            {app.pane === 'closed' && !empty && (
+              <button className="btn small ghost" onClick={() => app.setPane('split')} title="Open the graph next to the chat">
+                <IconGraph size={15} /> Show graph
+              </button>
+            )}
+            {turns.length > 0 && (
+              <button className="btn small ghost" onClick={clearAll} disabled={running} title="Delete the saved chat history (the graph is kept)">
+                <IconBroom size={15} /> Clear chat
+              </button>
+            )}
           </div>
         )}
-        {turns.map((t) => (
-          <TurnView
-            key={t.key}
-            turn={t}
-            active={app.view?.key === t.key && app.pane !== 'closed'}
-            onShow={() => showTurn(t)}
-            onSource={(s) => openSource(t, s)}
-          />
-        ))}
+        <div className="chat-column" aria-live="polite" aria-label="Conversation">
+          {empty && <EmptyState onAsk={ask} />}
+          {turns.map((t) => (
+            <TurnView
+              key={t.key}
+              turn={t}
+              active={app.view?.key === t.key && app.pane !== 'closed'}
+              onShow={() => showTurn(t)}
+              onSource={(s) => openSource(t, s)}
+            />
+          ))}
+        </div>
       </div>
-      <form
-        className="chat-input"
-        onSubmit={(e) => {
-          e.preventDefault();
-          ask(input);
-        }}
-      >
-        <label htmlFor="chat-q" className="sr-only">
-          Question
-        </label>
-        <textarea
-          id="chat-q"
-          ref={inputRef}
-          rows={2}
-          placeholder="Ask a question…  (Enter to send, Shift+Enter for a new line)"
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              ask(input);
-            }
+      <div className="composer-dock">
+        <form
+          className={`composer${running ? ' busy' : ''}`}
+          onSubmit={(e) => {
+            e.preventDefault();
+            ask(input);
           }}
-        />
-        {running ? (
-          <button type="button" className="btn" onClick={() => abortRef.current?.abort()}>
-            Stop
-          </button>
-        ) : (
-          <button type="submit" className="btn primary" disabled={!input.trim()}>
-            Send
-          </button>
-        )}
-      </form>
+          onClick={(e) => {
+            if (e.target === e.currentTarget) inputRef.current?.focus();
+          }}
+        >
+          <label htmlFor="chat-q" className="sr-only">
+            Question
+          </label>
+          <textarea
+            id="chat-q"
+            ref={inputRef}
+            rows={1}
+            placeholder={running ? 'Working on your question…' : 'Ask anything about your files…'}
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                ask(input);
+              }
+            }}
+          />
+          {running ? (
+            <button type="button" className="send-btn stop" onClick={() => abortRef.current?.abort()} aria-label="Stop" title="Stop">
+              <IconStop size={18} />
+            </button>
+          ) : (
+            <button type="submit" className="send-btn" disabled={!input.trim()} aria-label="Send" title="Send (Enter)">
+              <IconSend size={18} />
+            </button>
+          )}
+        </form>
+        <div className="composer-hint">
+          <span>
+            <kbd>Enter</kbd> to send · <kbd>Shift</kbd>+<kbd>Enter</kbd> for a new line
+          </span>
+          <span className="hide-narrow">Each question is answered on its own, from your files only.</span>
+        </div>
+      </div>
     </div>
+  );
+}
+
+/** The welcome screen: what this does, which folder it answers from, and starters from that folder. */
+function EmptyState({ onAsk }: { onAsk: (q: string) => void }) {
+  const app = useApp();
+  const { dir, fileCount, lastSyncAt } = app.kb;
+  const [sugg, setSugg] = useState<string[] | null>(null);
+  const hasFiles = (fileCount ?? 0) > 0;
+  useEffect(() => {
+    let alive = true;
+    if (fileCount === 0) {
+      setSugg([]);
+      return;
+    }
+    api
+      .suggestions()
+      .then((s) => alive && setSugg(s.questions ?? []))
+      .catch(() => alive && setSugg([])); // older backend without /api/suggestions: no starters
+    return () => {
+      alive = false;
+    };
+  }, [fileCount, lastSyncAt, app.graphVersion]);
+  const synced = timeAgo(lastSyncAt);
+  return (
+    <div className="welcome">
+      <div className="welcome-mark">
+        <IconLogo size={44} />
+      </div>
+      <h1 className="welcome-title">{hasFiles || fileCount === null ? 'What would you like to know?' : 'Your knowledge graph is empty'}</h1>
+      <p className="welcome-lede">
+        Ask in plain language. Answers come from your own files, with the quotes they are based on, and say so when your files don't contain the answer.
+      </p>
+      {dir && (
+        <div className="kb-card" title={dir}>
+          <span className="kb-icon">
+            <IconFolder size={20} />
+          </span>
+          <span className="kb-text">
+            <span className="kb-label">Answering from</span>
+            <span className="kb-path">{middlePath(dir, 56)}</span>
+          </span>
+          <span className="kb-meta">
+            {fileCount != null && <span>{fileCount === 1 ? '1 file' : `${fileCount} files`}</span>}
+            {synced && <span>synced {synced}</span>}
+          </span>
+        </div>
+      )}
+      {fileCount === 0 ? (
+        <div className="welcome-sync">
+          <p>
+            Press <strong>Sync</strong> to index <span className="mono-inline">{dir ?? 'your knowledge folder'}</span>. You'll see what will be read before anything runs.
+          </p>
+          <button className="btn primary" onClick={app.requestSync}>
+            <IconSync size={16} /> Sync now
+          </button>
+        </div>
+      ) : sugg === null ? (
+        <div className="suggestions loading" aria-hidden>
+          {[0, 1, 2, 3].map((i) => (
+            <div key={i} className="suggestion skeleton" />
+          ))}
+        </div>
+      ) : sugg.length > 0 ? (
+        <>
+          <p className="welcome-sub">Suggested from your files</p>
+          <div className="suggestions">
+            {sugg.map((q) => (
+              <button key={q} className="suggestion" onClick={() => onAsk(q)}>
+                <span>{q}</span>
+                <IconArrow size={16} />
+              </button>
+            ))}
+          </div>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+function Steps({ turn: t }: { turn: Turn }) {
+  const live = t.state === 'running';
+  const last = t.steps[t.steps.length - 1];
+  return (
+    <details className="steps-box">
+      <summary>
+        {live ? (
+          <>
+            <span className="spinner" aria-hidden />
+            <span className="steps-live">{last ? last.message : 'Starting…'}</span>
+          </>
+        ) : (
+          <>
+            <IconChevron size={14} className="chev" />
+            {plural(t.steps.length, 'step')}
+            {t.triples && ` · ${t.triples.nodes.length} new nodes, ${t.triples.edges.length} new edges`}
+          </>
+        )}
+      </summary>
+      <ol className="steps">
+        {t.steps.map((s, i) => (
+          <li key={i} className={live && i === t.steps.length - 1 ? 'current' : ''}>
+            <span className="stage">{s.stage}</span>
+            <span>{s.message}</span>
+          </li>
+        ))}
+      </ol>
+    </details>
+  );
+}
+
+function SourceCard({ s, onClick }: { s: Receipt; onClick: () => void }) {
+  const path = s.path || (s.file?.startsWith('http') ? tail(s.file) : s.file) || '(unknown file)';
+  const { dir, name } = splitPath(path);
+  const fact = !!s.statement;
+  return (
+    <li>
+      <button className={`source-card${fact ? ' fact' : ''}`} onClick={onClick} title={`${fact ? 'Show this fact in the graph' : 'Show this passage in the graph'}\n${path}`}>
+        <span className="src-head">
+          <span className="src-icon">{fact ? <IconNode size={14} /> : <IconFile size={14} />}</span>
+          <span className="src-path">
+            {dir && <span className="src-dir">{dir}</span>}
+            <span className="src-name">{name}</span>
+          </span>
+          {s.status && s.status !== 'live' && <span className={`badge ${s.status}`}>{s.status === 'pending' ? 'pending review' : s.status}</span>}
+        </span>
+        <span className="src-quote">{s.quote}</span>
+        <span className="src-kind">{fact ? 'Graph fact' : 'Passage'}</span>
+      </button>
+    </li>
   );
 }
 
@@ -392,86 +529,86 @@ function TurnView({ turn: t, active, onShow, onSource }: { turn: Turn; active: b
   const used = a?.used_facts.length ?? 0;
   const added = newFactCount(t);
   const hasView = !!a && (used > 0 || added > 0 || (a.sources?.length ?? 0) > 0);
+  const timing = a?.timings?.total != null ? a.timings : null;
   return (
-    <div className={`turn${active ? ' active' : ''}`}>
-      <div className="q-bubble">{t.question}</div>
-      {t.steps.length > 0 && (
-        <details open={t.state === 'running' || (!a && !t.restored)}>
-          <summary>
-            {t.state === 'running' ? 'Working…' : `${t.steps.length} steps`}
-            {t.triples && ` · ${t.triples.nodes.length} new nodes, ${t.triples.edges.length} new edges`}
-          </summary>
-          <ol className="steps">
-            {t.steps.map((s, i) => (
-              <li key={i} className={t.state === 'running' && i === t.steps.length - 1 ? 'current' : ''}>
-                <span className="stage">{s.stage}</span> {s.message}
-              </li>
-            ))}
-          </ol>
-        </details>
+    <article className={`turn${active ? ' active' : ''}`}>
+      <div className="q-row">
+        <div className="q-bubble">{t.question}</div>
+      </div>
+      {(t.steps.length > 0 || t.state === 'running') && !a && <Steps turn={t} />}
+      {t.state === 'pending' && (
+        <div className="working">
+          <span className="spinner" aria-hidden /> Still being answered by the backend…
+        </div>
       )}
-      {t.state === 'running' && t.steps.length === 0 && <div className="hint">Starting…</div>}
-      {t.state === 'pending' && <div className="hint">Still being answered by the backend…</div>}
       {a && (
         <div className={`answer ${a.status}`}>
           <div className="answer-head">
-            <span className={`badge ${a.status}`}>{STATUS_LABEL[a.status] ?? a.status}</span>
-            {a.created_graph && (
-              <span className="badge new" title={a.created_graph}>
-                + {shortGraph(a.created_graph)}
-              </span>
-            )}
+            <span className={`status ${a.status}`}>
+              <span className="status-dot" aria-hidden />
+              {STATUS_LABEL[a.status] ?? a.status}
+            </span>
+            <GraphUse turn={t} used={used} added={added} />
             <span className="spacer" />
             {hasView && (
-              <button className="btn small ghost" onClick={onShow} title="Open the graph with this question's view">
-                Show in graph
+              <button className="btn small ghost show-graph" onClick={onShow} title="Open the graph with this question's view">
+                <IconGraph size={15} /> Show in graph
               </button>
             )}
           </div>
           <div className="answer-text">{a.text}</div>
-          {a.status === 'no_data' && a.reason && <div className="hint">Why: {a.reason}</div>}
-          <GraphUse turn={t} used={used} added={added} />
-          {a.timings?.total != null && (
-            <div className="hint" title={Object.entries(a.timings).map(([k, v]) => `${k}: ${v}s`).join(', ')}>
-              Took {a.timings.total}s
-              {a.timings.graph != null && ` · graph ${a.timings.graph}s, text ${a.timings.text}s, answer ${a.timings.compose ?? 0}s`}
-            </div>
-          )}
-          {t.learn && <LearnStatus learn={t.learn} />}
+          {a.status === 'no_data' && a.reason && <div className="answer-note">Why: {a.reason}</div>}
+          {a.status === 'partial' && a.missing && <div className="answer-note partial">Not stated in your files: {a.missing}</div>}
           {a.rows && a.rows.length > 0 && <RowsTable rows={a.rows} />}
           {a.sources.length > 0 && (
-            <div>
-              <p className="sec-label">Sources</p>
+            <div className="sources-wrap">
+              <div className="sec-label">
+                Sources <span className="count">{a.sources.length}</span>
+              </div>
               <ul className="sources">
                 {a.sources.map((s, i) => (
-                  <li key={i} className={`source${s.statement ? ' fact' : ''}`}>
-                    <button className="source-btn" onClick={() => onSource(s)} title={s.statement ? 'Show this fact in the graph' : 'Show this passage in the graph'}>
-                      <div className="quote">“{s.quote}”</div>
-                      <div className="where">
-                        <span className="kind">{s.statement ? 'Graph fact' : 'Passage'}</span> · {s.path || (s.file?.startsWith('http') ? tail(s.file) : s.file) || '(unknown file)'} ·{' '}
-                        <span className="mono">{tail(s.chunk)}</span>
-                        {s.status && s.status !== 'live' && (
-                          <>
-                            {' '}
-                            <span className={`badge ${s.status}`}>{s.status === 'pending' ? 'pending review' : s.status}</span>
-                          </>
-                        )}
-                      </div>
-                    </button>
-                  </li>
+                  <SourceCard key={i} s={s} onClick={() => onSource(s)} />
                 ))}
               </ul>
             </div>
           )}
+          <div className="answer-foot">
+            {t.steps.length > 0 && <Steps turn={t} />}
+            {t.sparql.length > 0 && (
+              <details
+                className="sparql-box"
+                onToggle={(e) => {
+                  if ((e.currentTarget as HTMLDetailsElement).open && a) onShow();
+                }}
+              >
+                <summary>
+                  <IconChevron size={14} className="chev" />
+                  SPARQL ({t.sparql.length})
+                </summary>
+                {t.sparql.map((q, i) => (
+                  <pre className="code" key={i}>
+                    {q}
+                  </pre>
+                ))}
+              </details>
+            )}
+            {t.learn && <LearnStatus learn={t.learn} />}
+            <span className="spacer" />
+            {timing && (
+              <span className="meta" title={Object.entries(timing).map(([k, v]) => `${k}: ${v}s`).join(', ')}>
+                {timing.total}s
+                {timing.graph != null && ` · graph ${timing.graph}s · text ${timing.text}s · answer ${timing.compose ?? 0}s`}
+              </span>
+            )}
+          </div>
         </div>
       )}
-      {t.sparql.length > 0 && (
-        <details
-          onToggle={(e) => {
-            if ((e.currentTarget as HTMLDetailsElement).open && a) onShow();
-          }}
-        >
-          <summary>SPARQL ({t.sparql.length})</summary>
+      {!a && t.sparql.length > 0 && (
+        <details className="sparql-box">
+          <summary>
+            <IconChevron size={14} className="chev" />
+            SPARQL ({t.sparql.length})
+          </summary>
           {t.sparql.map((q, i) => (
             <pre className="code" key={i}>
               {q}
@@ -481,12 +618,17 @@ function TurnView({ turn: t, active, onShow, onSource }: { turn: Turn; active: b
       )}
       {t.state === 'error' && (
         <div className="answer error">
-          <span className="badge error">Error</span>
+          <div className="answer-head">
+            <span className="status failed">
+              <span className="status-dot" aria-hidden />
+              Error
+            </span>
+          </div>
           <div className="err">{t.error}</div>
         </div>
       )}
-      {t.state === 'cancelled' && <div className="hint">Stopped.</div>}
-    </div>
+      {t.state === 'cancelled' && <div className="working muted">Stopped.</div>}
+    </article>
   );
 }
 
@@ -496,33 +638,41 @@ function GraphUse({ turn: t, used, added }: { turn: Turn; used: number; added: n
   const parts: JSX.Element[] = [];
   if (used > 0)
     parts.push(
-      <span key="u" className="use-tag used">
-        Answer used {plural(used, 'graph fact')}
+      <span key="u" className="use-tag used" title="Highlighted in blue in the graph">
+        Used {plural(used, 'graph fact')}
       </span>,
     );
   if (added > 0)
     parts.push(
-      <span key="n" className="use-tag new">
-        This question added {plural(added, 'new fact')}
+      <span key="n" className="use-tag new" title="Highlighted in orange in the graph">
+        Added {plural(added, 'new fact')}
       </span>,
     );
-  if (!parts.length && t.learn?.state === 'running') parts.push(<span key="l" className="hint">Learning new facts in the background…</span>);
+  if (!parts.length && t.learn?.state === 'running')
+    parts.push(
+      <span key="l" className="use-tag muted">
+        <span className="spinner small" aria-hidden /> Learning new facts…
+      </span>,
+    );
   if (!parts.length && a.sources.length > 0 && (a.status === 'answered' || a.status === 'partial'))
     parts.push(
-      <span key="t" className="hint">
-        Answered from text passages only
+      <span key="t" className="use-tag muted">
+        From text passages only
       </span>,
     );
   if (!parts.length) return null;
-  return <div className="graph-use">{parts}</div>;
+  return <span className="graph-use">{parts}</span>;
 }
 
 function RowsTable({ rows }: { rows: Record<string, unknown>[] }) {
   const vars = Array.from(new Set(rows.flatMap((r) => Object.keys(r))));
   return (
-    <details>
-      <summary>Result rows ({rows.length})</summary>
-      <div className="table-wrap" style={{ maxHeight: 200, marginTop: 6 }}>
+    <details className="rows-box">
+      <summary>
+        <IconChevron size={14} className="chev" />
+        Result rows ({rows.length})
+      </summary>
+      <div className="table-wrap" style={{ maxHeight: 220, marginTop: 8 }}>
         <table className="grid">
           <thead>
             <tr>
@@ -550,13 +700,14 @@ function RowsTable({ rows }: { rows: Record<string, unknown>[] }) {
 
 function LearnStatus({ learn }: { learn: LearnResult }) {
   if (learn.state === 'running') return null; // GraphUse says it
-  if (learn.state === 'failed') return <div className="hint">Storing facts failed{learn.note ? `: ${learn.note}` : ''}.</div>;
-  if (learn.state === 'interrupted') return <div className="hint">Learning did not finish{learn.note ? ` (${learn.note})` : ''}.</div>;
+  if (learn.state === 'failed') return <span className="meta">Storing facts failed{learn.note ? `: ${learn.note}` : ''}.</span>;
+  if (learn.state === 'interrupted') return <span className="meta">Learning did not finish{learn.note ? ` (${learn.note})` : ''}.</span>;
   const changes = learn.changes ?? [];
-  if (!learn.created && !changes.length) return <div className="hint">Nothing new to store{learn.note ? ` (${learn.note})` : ''}.</div>;
+  if (!learn.created && !changes.length) return <span className="meta">Nothing new to store{learn.note ? ` (${learn.note})` : ''}</span>;
   return (
     <details className="learned">
       <summary>
+        <IconChevron size={14} className="chev" />
         Learned {learn.created ?? 0} new fact{learn.created === 1 ? '' : 's'}
         {learn.reused ? `, more evidence for ${learn.reused}` : ''}
         {learn.pending ? ' (waiting for review)' : ''}
@@ -571,4 +722,3 @@ function LearnStatus({ learn }: { learn: LearnResult }) {
     </details>
   );
 }
-

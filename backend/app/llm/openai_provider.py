@@ -34,7 +34,8 @@ class OpenAIProvider(LLMProvider):
     name = "openai"
 
     # Simple, short-answer steps; they run with the lighter effort when one is set.
-    LIGHT_TASKS = frozenset({"query_terms", "match", "resolve", "resolve_properties", "resolve_classes"})
+    LIGHT_TASKS = frozenset({"query_terms", "match", "resolve", "resolve_properties", "resolve_classes",
+                             "suggest_questions"})
     # Steps a person waits for while asking a question. A call that hangs is cut off after this many
     # seconds and retried once (by the SDK), instead of blocking the answer for the full default timeout.
     ANSWER_TASKS = frozenset({"write_sparql", "explore_route", "compose_answer", "check_answer", "answer"})

@@ -46,6 +46,14 @@ Design: [`docs/spec-v1.md`](docs/spec-v1.md) · What v1 built and why it differs
 - Works across languages and wording (a German question, a typo, "finance chief" for CFO).
 
 **Chat first, graph when it matters**
+- A calm, readable chat (light and dark): questions on the right, answers as cards with a status
+  (**Answered**, **Partly stated**, **Not in your files**), what the graph contributed, and source
+  cards (file path + quote). Steps, SPARQL and timings are folded away under each answer.
+- The top bar and the welcome screen show the folder being answered from (full path on hover),
+  how many files are indexed and when the last Sync ran.
+- The welcome screen suggests a few starter questions **generated from your own files** after each
+  Sync (one light LLM call per Sync that changed files; cached in `DATA_DIR/suggestions.json`).
+  Before the first Sync it asks you to Sync the folder instead.
 - The chat fills the window. The graph slides in beside it only when an answer used facts from the
   graph or the question added new facts, and shows just those: **Used for this answer** (blue) and
   **New facts from this question** (orange). "Show whole graph" shows everything with the highlights on top.
@@ -132,19 +140,20 @@ cd backend && .venv/bin/uvicorn app.main:app --port 8000
 npm --prefix frontend run dev
 ```
 
-Open <http://localhost:5173>. The top bar shows the model; if it says offline or shows a
-problem, check `backend/.env`.
+Open <http://localhost:5173>. The top bar shows the model and the knowledge folder; if it says
+offline or shows a problem, check `backend/.env`.
 
 **First use**
 1. Press **Sync**, look at the preview (files and estimated LLM calls), then **Run sync**.
-2. Ask a question in the chat, for example "Which contracts did Maria Lopez sign?" with the
-   sample files.
+2. Ask a question in the chat, or click one of the suggested questions (they are generated from
+   your files after the Sync), for example "Which contracts did Maria Lopez sign?" with the sample files.
 3. Watch the steps, the answer with its sources, and the highlighted additions in the graph.
    Click an edge to see the quote it came from.
 
 **Demo without an API key:** set `LLM_PROVIDER=offline` and `EMBEDDING_PROVIDER=offline` in
 `backend/.env`. Sync and the graph work with simple rules instead of a model; answers are basic.
-Or run only the UI on built-in sample data: `npm --prefix frontend run dev:mock`.
+Or run only the UI on built-in sample data: `npm --prefix frontend run dev:mock` (add `?mockEmpty=1` to
+the URL for the empty welcome screen, `?mockEmpty=1&mockNoFiles=1` for the "press Sync" state).
 
 ## Configuration
 

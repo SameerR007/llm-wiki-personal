@@ -133,3 +133,19 @@ class OfflineProvider(LLMProvider):
     def _check_answer(self, p):
         """Offline has no judgement: accept the answer as written."""
         return {"verdicts": [{"id": i["id"], "ok": True} for i in p.get("answer") or []], "answers_question": True}
+
+    # ---- suggestions ------------------------------------------------------
+    def _suggest_questions(self, p):
+        """Deterministic starters from file titles and the most mentioned names."""
+        n = p.get("n") or 4
+        out: list[str] = []
+        ents = [e for e in p.get("entities") or [] if e.get("label")]
+        files = [f for f in p.get("files") or [] if f.get("title")]
+        for i in range(max(len(ents), len(files))):
+            if i < len(files):
+                out.append(f"What does {files[i]['title']} say?")
+            if i < len(ents):
+                out.append(f"What do my files say about {ents[i]['label']}?")
+            if len(out) >= n:
+                break
+        return {"questions": out[:n]}

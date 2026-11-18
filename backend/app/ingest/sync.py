@@ -95,6 +95,8 @@ def preview(ctx: AppContext) -> dict:
         doc = parse(item.path, res.data[item.path])
         chunks = chunk_doc(doc)
         est += _estimate_file(ctx, doc, chunks, entities, entities_with_facts, old_file=known[item.path]["iri"])
+    if res.new or res.changed or res.deleted:
+        est += 1  # starter questions for the empty chat screen (app/suggestions.py)
     if not ctx.llm.counts_toward_cost:
         est = 0
     return {

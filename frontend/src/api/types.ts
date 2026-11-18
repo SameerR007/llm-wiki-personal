@@ -84,6 +84,21 @@ export interface Health {
   ok: boolean;
   offline: boolean;
   model: string;
+  problems?: string[];
+  /** The knowledge folder (absolute). Older backends omit these three; the UI falls back to settings/files. */
+  kb_dir?: string;
+  /** Live (indexed) files. */
+  file_count?: number;
+  last_sync_at?: string | null;
+}
+
+/** GET /api/suggestions: starter questions generated from the indexed files (cached per Sync). */
+export interface Suggestions {
+  questions: string[];
+  source: 'llm' | 'offline' | 'fallback' | 'none' | string;
+  generated_at: string | null;
+  file_count: number;
+  kb_dir?: string;
 }
 
 export type Settings = Record<string, string | number | boolean | null> & {
@@ -220,6 +235,7 @@ export interface GraphQuery {
 
 export interface Api {
   health(): Promise<Health>;
+  suggestions(): Promise<Suggestions>;
   getSettings(): Promise<Settings>;
   patchSettings(patch: Partial<Settings>): Promise<Settings>;
   syncPreview(): Promise<SyncPreview>;

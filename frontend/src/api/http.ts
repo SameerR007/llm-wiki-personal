@@ -71,6 +71,7 @@ export async function readSSE(res: Response, onEvent: (e: QueryEvent) => void): 
 
 export const httpApi: Api = {
   health: () => req('GET', '/health'),
+  suggestions: () => req('GET', '/suggestions'),
   getSettings: () => req('GET', '/settings'),
   patchSettings: (patch) => req('PATCH', '/settings', patch),
   syncPreview: () => req('POST', '/sync/preview'),

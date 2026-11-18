@@ -1,4 +1,5 @@
 import { useEffect, useRef, type ReactNode } from 'react';
+import { IconClose } from './icons';
 
 interface Props {
   title: string;
@@ -55,7 +56,7 @@ export function Modal({ title, onClose, children, footer, wide, locked }: Props)
           <h2 id="modal-title">{title}</h2>
           <span className="spacer" />
           <button className="btn ghost icon-btn" data-close onClick={onClose} disabled={locked} aria-label="Close">
-            ✕
+            <IconClose size={17} />
           </button>
         </div>
         <div className="modal-body">{children}</div>

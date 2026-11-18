@@ -4,6 +4,7 @@ import { GraphPane } from './graph/GraphPane';
 import { Inspector } from './inspector/Inspector';
 import { AppProvider, useApp } from './store';
 import { TopBar, type ThemePref } from './topbar/TopBar';
+import { IconClose, IconMax, IconPanel, IconSplit } from './components/icons';
 
 const load = <T,>(k: string, d: T): T => {
   try {
@@ -145,17 +146,17 @@ function GraphHeader() {
         onClick={() => (app.inspector.open ? app.closeInspector() : app.openInspector())}
         title="Node details, enrichments timeline and review queue"
       >
-        Details
+        <IconPanel size={15} /> Details
       </button>
       <span className="pane-ctl" role="group" aria-label="Graph pane size">
         <button className="btn small ghost" aria-pressed={app.pane === 'split'} onClick={() => app.setPane('split')} title="Split: chat and graph side by side">
-          ◫ Split
+          <IconSplit size={15} /> <span className="hide-narrow">Split</span>
         </button>
         <button className="btn small ghost" aria-pressed={app.pane === 'max'} onClick={() => app.setPane('max')} title="Maximise the graph">
-          ⤢ Maximise
+          <IconMax size={15} /> <span className="hide-narrow">Maximise</span>
         </button>
-        <button className="btn small ghost" onClick={() => app.setPane('closed')} aria-label="Close the graph pane" title="Close the graph (chat fills the window)">
-          ✕
+        <button className="btn small ghost icon-btn" onClick={() => app.setPane('closed')} aria-label="Close the graph pane" title="Close the graph (chat fills the window)">
+          <IconClose size={15} />
         </button>
       </span>
     </div>

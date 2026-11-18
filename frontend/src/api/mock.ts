@@ -19,6 +19,13 @@ import type {
   Settings,
 } from './types';
 
+// ?mockEmpty=1: no saved questions (empty chat); ?mockNoFiles=1: nothing indexed yet.
+const MOCK_FLAGS = new Set(
+  typeof location !== 'undefined' ? [...new URLSearchParams(location.search).entries()].filter(([, v]) => v && v !== '0').map(([k]) => k) : [],
+);
+const MOCK_KB = '/Users/demo/Documents/Work/Helios Analytics/knowledge_base';
+let lastSyncAt: string | null = new Date(Date.now() - 2 * 3600 * 1000).toISOString();
+
 const RDF_TYPE = 'http://www.w3.org/1999/02/22-rdf-syntax-ns#type';
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
@@ -42,6 +49,7 @@ const questions: QuestionRecord[] = [];
 const hiddenAt = new Map<string, string>(); // id -> ISO date it became hidden
 
 let settings: Settings = {
+  kb_dir: MOCK_KB,
   auto_accept: true,
   similarity_threshold: 0.75,
   same_file_links: false,
@@ -247,7 +255,7 @@ function seed() {
   hiddenAt.set(rej.graph_id, '2026-11-11T14:05:00Z');
   enrichments.push({ graph_id: GRAPH + 'enrich/sync-2026-11-09', kind: 'sync', question: null, created_at: '2026-11-09T08:00:00Z', review_status: 'accepted', triple_count: 42 });
   enrichDiff.set(GRAPH + 'enrich/sync-2026-11-09', { nodes: [RES + 'file/globex_nda'], edges: [] });
-  seedQuestions();
+  if (!MOCK_FLAGS.has('mockEmpty')) seedQuestions();
 }
 
 /** Two earlier questions, as the backend would restore them (GET /api/questions). */
@@ -474,6 +482,29 @@ async function mockQuery(question: string, emitRaw: (e: QueryEvent) => void, sig
     return;
   }
 
+  // "When"/deadline questions: partly stated (the files give the month, not the day).
+  if (/\b(when|deadline)\b/.test(q)) {
+    await step('match', 'Question shape: fact (graph leads). Entities: Project Phoenix');
+    await step('retrieve', 'Read 2 passages from 1 file (best 0.79).', 600);
+    await step('answer', 'Answered from 0 fact(s) and 1 passage(s) (1.3s)');
+    emit({
+      type: 'answer',
+      status: 'partial',
+      text: 'The move of Project Phoenix to AWS is planned for March 2026, before the Berlin offsite.',
+      missing: 'the exact date of the migration',
+      shape: 'fact',
+      rows: [],
+      sources: [
+        { statement: null, quote: 'moving Phoenix to AWS before the Berlin offsite in March', chunk: RES + 'chunk/2026_02_14_acme_sync-1', file: RES + 'file/2026_02_14_acme_sync', path: 'Meetings/2026-02-14_acme_sync.md', status: 'live' },
+      ],
+      used_facts: [],
+      learn_job: null,
+      timings: { understand: 0.4, graph: 0.4, text: 0.5, compose: 1.3, total: 2.2 },
+    });
+    emit({ type: 'done' });
+    return;
+  }
+
   // Why/how/summary questions: answered from text passages only; nothing is learned (the graph pane stays closed).
   if (/^\s*(why|how|summari[sz]e)\b/.test(q)) {
     await step('match', 'Question shape: why (text leads). Entities: Project Phoenix, Acme Corp');
@@ -596,6 +627,7 @@ function runSyncJob(_newVersions: Record<string, string>): string {
 }
 
 function finishSync(job: MockJob) {
+  lastSyncAt = new Date().toISOString();
   const stamp = new Date().toISOString();
   const g = GRAPH + 'enrich/sync-' + stamp.slice(0, 19).replace(/[:T]/g, '-');
   const before = new Set(nodes.keys());
@@ -620,7 +652,33 @@ function finishSync(job: MockJob) {
 const latency = <T>(v: T, ms = 120): Promise<T> => sleep(ms).then(() => structuredClone(v));
 
 export const mockApi: Api = {
-  health: () => latency({ ok: true, offline: true, model: 'offline (mock)' }),
+  health: () =>
+    latency({
+      ok: true,
+      offline: true,
+      model: 'offline (mock)',
+      kb_dir: MOCK_KB,
+      file_count: MOCK_FLAGS.has('mockNoFiles') ? 0 : [...nodes.values()].filter((n) => n.kind === 'file' && n.status === 'live').length,
+      last_sync_at: MOCK_FLAGS.has('mockNoFiles') ? null : lastSyncAt,
+    }),
+  suggestions: () =>
+    latency(
+      MOCK_FLAGS.has('mockNoFiles')
+        ? { questions: [], source: 'none', generated_at: null, file_count: 0, kb_dir: MOCK_KB }
+        : {
+            questions: [
+              'Who provides cloud hosting for Project Phoenix?',
+              'Which contracts did Maria Lopez sign?',
+              'Why is Phoenix moving to AWS?',
+              'When does the Phoenix migration happen?',
+            ],
+            source: 'offline',
+            generated_at: lastSyncAt,
+            file_count: [...nodes.values()].filter((n) => n.kind === 'file' && n.status === 'live').length,
+            kb_dir: MOCK_KB,
+          },
+      300,
+    ),
   getSettings: () => latency(settings),
   async patchSettings(patch) {
     settings = { ...settings, ...patch } as Settings;

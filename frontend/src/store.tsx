@@ -54,7 +54,20 @@ interface Toast {
 
 export const edgeKey = (e: Pick<GEdge, 'source' | 'predicate' | 'target'>) => `${e.source}|${e.predicate}|${e.target}`;
 
+/** The knowledge folder being answered from (GET /api/health; older backends: settings + files). */
+export interface KbInfo {
+  dir: string | null;
+  fileCount: number | null;
+  lastSyncAt: string | null;
+}
+
 interface Ctx {
+  kb: KbInfo;
+  setKb(k: KbInfo): void;
+  /** Ask the top bar to open the Sync dialog (e.g. from the empty chat screen). */
+  syncRequest: number;
+  requestSync(): void;
+
   layers: Set<ViewLayer>;
   toggleLayer(l: ViewLayer): void;
   showStale: boolean;
@@ -146,6 +159,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [healthError, setHE] = useState<string | null>(null);
   const [focusRequest, setFocus] = useState<{ iri: string; n: number } | null>(null);
   const [toast, setToast] = useState<Toast | null>(null);
+  const [kb, setKbState] = useState<KbInfo>({ dir: null, fileCount: null, lastSyncAt: null });
+  const [syncRequest, setSyncRequest] = useState(0);
+  const setKb = useCallback((k: KbInfo) => {
+    setKbState((p) => (p.dir === k.dir && p.fileCount === k.fileCount && p.lastSyncAt === k.lastSyncAt ? p : k));
+  }, []);
   const toastTimer = useRef<number>();
 
   const toggleLayer = useCallback((l: ViewLayer) => {
@@ -216,6 +234,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<Ctx>(
     () => ({
+      kb,
+      setKb,
+      syncRequest,
+      requestSync: () => setSyncRequest((n) => n + 1),
       layers,
       toggleLayer,
       showStale,
@@ -258,7 +280,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       toast,
       notify,
     }),
-    [layers, toggleLayer, showStale, includeQuestions, selection, select, view, showView, updateView, setEmphasis, highlight, showAdditions, pane, setPane, autoOpenPane, inspector, openByUser, graphVersion, enrichVersion, settings, health, healthError, focusRequest, toast, notify],
+    [kb, setKb, syncRequest, layers, toggleLayer, showStale, includeQuestions, selection, select, view, showView, updateView, setEmphasis, highlight, showAdditions, pane, setPane, autoOpenPane, inspector, openByUser, graphVersion, enrichVersion, settings, health, healthError, focusRequest, toast, notify],
   );
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;

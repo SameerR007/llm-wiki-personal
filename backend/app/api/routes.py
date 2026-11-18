@@ -4,11 +4,13 @@ from __future__ import annotations
 import json
 import queue
 import threading
+from pathlib import Path
 
 import pyoxigraph as ox
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
+from .. import suggestions as SG
 from .. import tracing
 from ..history import learn_result
 from ..agent.hybrid import run_hybrid
@@ -36,7 +38,18 @@ def health(request: Request):
     problems = ctx.settings.problems()
     return {"ok": not problems, "offline": ctx.settings.offline, "model": ctx.llm.model,
             "llm_provider": ctx.settings.llm_provider, "embedding_provider": ctx.settings.embedding_provider,
-            "configured": not problems, "problems": problems, "tracing": tracing.enabled()}
+            "configured": not problems, "problems": problems, "tracing": tracing.enabled(),
+            # the knowledge folder for the UI (absolute, resolved); never secrets
+            "kb_dir": str(Path(ctx.settings.kb_dir).resolve()), "file_count": len(SG.live_files(ctx)),
+            "last_sync_at": SG.last_sync_at(ctx)}
+
+
+@router.get("/suggestions")
+def suggestions(request: Request, refresh: bool = False):
+    """Starter questions grounded in the indexed files (cached; one light LLM call per changed file set)."""
+    ctx = ctx_of(request)
+    out = SG.get(ctx, refresh=refresh)
+    return {**out, "kb_dir": str(Path(ctx.settings.kb_dir).resolve())}
 
 
 @router.get("/settings")
@@ -64,7 +77,17 @@ def sync_preview(request: Request):
 def sync_run(request: Request, body: dict = Body(default={})):
     ctx = ctx_of(request)
     new_versions = (body or {}).get("new_versions") or {}
-    job = ctx.jobs.start(lambda progress: S.run_sync(ctx, new_versions, progress))
+
+    def job_fn(progress):
+        out = S.run_sync(ctx, new_versions, progress)
+        SG.record_sync(ctx)
+        if out["new"] or out["changed"] or out["deleted"] or not SG.cache_path(ctx).exists():
+            progress(1.0, "Suggesting starter questions")
+            SG.refresh_after_sync(ctx)  # one light LLM call, only when the file set changed
+        progress(1.0, "Sync finished")
+        return out
+
+    job = ctx.jobs.start(job_fn)
     return {"job_id": job.id}
 
 

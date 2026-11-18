@@ -708,3 +708,31 @@ def check_answer(llm: LLMProvider, question: str, items: list[dict]) -> dict:
         if isinstance(v, dict) and v.get("id") in ids:
             verdicts[v["id"]] = {"ok": v.get("ok") is True, "why": str(v.get("why") or "")}
     return {"verdicts": verdicts, "answers_question": out.get("answers_question") is True, "why": str(out.get("why") or "")}
+
+
+# ---- suggested questions (empty chat screen) ------------------------------------------
+def suggest_questions(llm: LLMProvider, files: list[dict], entities: list[dict], n: int = 4) -> list[str]:
+    """A few short starter questions a person could ask about THESE files (one light call per Sync).
+
+    files: [{path, title, summary, keywords}]; entities: [{label, type, mentions}] (most mentioned first)."""
+    if not files:
+        return []
+    payload = {"files": files, "entities": entities, "n": n}
+    system = (
+        f"You suggest {n} short questions a person could ask about their own files, shown as starters on an empty "
+        "chat screen. Each question must be answerable from these files (use the summaries, keywords and named "
+        "things given), specific (name the thing it is about), under 70 characters, and varied (a fact, a list, a "
+        "why/how, a summary; spread over different files). Write every question in the main language of the files "
+        "(the language of the summaries and titles, not English by default). No numbering, no quotes, no invented "
+        "names or numbers."
+    )
+    schema = {"type": "object", "properties": {"questions": {"type": "array", "items": {"type": "string"}}},
+              "required": ["questions"]}
+    out = _call(llm, "suggest_questions", system, payload, schema)
+    seen, result = set(), []
+    for q in out.get("questions") or []:
+        q = " ".join(str(q).split()).strip().strip('"').strip()
+        if q and q.lower() not in seen and len(q) <= 140:
+            seen.add(q.lower())
+            result.append(q)
+    return result[:n]
